@@ -91,6 +91,13 @@ cmake --build build --config Release --parallel 12
 
 1. Copy the complete folder (`D:\AetherSuite\CasparCG` on the laptop) to the PC, next to the current server.
    Do not overwrite the current one: it is the way back.
+   Check the copy: open PowerShell in the new folder. Expected: `312 files, 0 bad` (`casparcg.config` is not in the list).
+
+   ```powershell
+   $n=0; $bad=0; Get-Content 'SHA256SUMS.txt' | ForEach-Object { $h,$f = $_ -split '  ',2; $n++; if ((Get-FileHash -LiteralPath $f -ErrorAction SilentlyContinue).Hash -ne $h) { $bad++; "BAD: $f" } }; "$n files, $bad bad"
+   ```
+
+   With Git Bash: `sha256sum -c SHA256SUMS.txt --quiet` (no output means correct).
 2. Copy the PC's `casparcg.config` into it. The fork reads the same configuration file.
 3. The Visual C++ runtime is in the folder (see above). Nothing to install.
 4. CPU: AVX2 is recommended for 2.5 and required from 2.6.
