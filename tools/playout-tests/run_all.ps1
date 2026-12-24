@@ -1,10 +1,14 @@
-# Runs the PlayOut fork live tests: starts the built server with a test config, runs the four
+# Runs the PlayOut fork live tests: starts the built server with a test config, runs the
 # check scripts, stops the server. Prints the summary line of each script and every failed check.
 #
-#   powershell -File tools\playout-tests\run_all.ps1 [-ExeDir build\shell\Release] [-PlayOutDir D:\PlayOut]
+#   powershell -File tools\playout-tests\run_all.ps1 [-ExeDir build\shell\Release] [-PlayOutDir D:\AetherSuite\PlayOut] [-Label <name>]
+#
+# -Label keeps the logs, the advisory pictures and the audio table in captures\<name>, to compare two builds.
 param(
     [string]$ExeDir = (Join-Path $PSScriptRoot '..\..\build\shell\Release'),
-    [string]$PlayOutDir = 'D:\PlayOut'
+    [string]$PlayOutDir = 'D:\AetherSuite\PlayOut',
+    [string]$Label = 'last',
+    [string[]]$Scripts = @('harness.py', 'extra.py', 'regress.py', 'fillers.py', 'cg_escape.py', 'audio_streams.py')
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -21,8 +25,11 @@ if (-not (Test-Path (Join-Path $here 'media\clipa.mov'))) {
 # regress.py loads PlayOut's advisory template as a real CG ADD.
 $advisory = Join-Path $PlayOutDir 'public\templates\playout\advisory.html'
 if (Test-Path $advisory) {
-    New-Item -ItemType Directory -Force (Join-Path $here 'template\playout') | Out-Null
-    Copy-Item $advisory (Join-Path $here 'template\playout\advisory.html') -Force
+    # The whole folder: without vendor\gsap.min.js the template throws and draws no animation.
+    New-Item -ItemType Directory -Force (Join-Path $here 'template') | Out-Null
+    Copy-Item (Split-Path $advisory) (Join-Path $here 'template') -Recurse -Force
+} else {
+    Write-Warning "No advisory.html under $PlayOutDir. The rating checks need it: pass -PlayOutDir."
 }
 
 Remove-Item (Join-Path $here 'rec*.mkv') -ErrorAction SilentlyContinue
@@ -31,12 +38,16 @@ $server = Start-Process -FilePath (Join-Path $ExeDir 'casparcg.exe') -ArgumentLi
     -WorkingDirectory $ExeDir -WindowStyle Hidden -PassThru
 try {
     Start-Sleep -Seconds 7
-    foreach ($script in 'harness.py', 'extra.py', 'regress.py', 'fillers.py') {
+    foreach ($script in ($Scripts -split ',')) {  # powershell -File passes a,b as one string
         $log = Join-Path $here ($script -replace '\.py$', '.log')
-        python -I (Join-Path $here $script) *> $log
+        $arguments = @(switch ($script) { 'cg_escape.py' { $Label } 'audio_streams.py' { Join-Path $here "audio_$Label.json" } })
+        $ErrorActionPreference = 'Continue'  # a Python traceback on stderr must not end the run
+        python -I (Join-Path $here $script) @arguments *> $log
+        $ErrorActionPreference = 'Stop'
         $summary = Select-String -Path $log -Pattern 'checks passed' | Select-Object -Last 1
-        "{0,-12} {1}" -f $script, $summary.Line
-        Select-String -Path $log -Pattern '^FAIL' | ForEach-Object { '    ' + $_.Line }
+        "{0,-17} {1}" -f $script, $summary.Line
+        Select-String -Path $log -Pattern '^FAIL|^Traceback|Error:' | ForEach-Object { '    ' + $_.Line }
+        Copy-Item $log (New-Item -ItemType Directory -Force (Join-Path $here "captures\$Label\logs")) -Force
     }
 } finally {
     Stop-Process -Id $server.Id -Force
