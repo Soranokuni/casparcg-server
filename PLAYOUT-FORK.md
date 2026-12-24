@@ -15,6 +15,8 @@ the engine state from OSC file paths and positions. Everything else stays stock 
 - `520596b2` — merge of `origin/v2.5.x`: upstream's fixes after v2.5.1.
 - Branch `playout/fallback-list` (2026-10-16): absolute fallback paths, no fallback flash on a take into
   an empty layer, and `FALLBACK LIST` (fillers that play when the queue runs dry).
+- Tag `baseline-2026-12` = `9e143206`: the return point before Aether Suite 4.0.0. It never moves.
+- `6dee72e0` (2026-12-24) — merge of `origin/v2.5.x` again. What came in and what stayed out: §12.
 - Target: x64 broadcast PCs. Development and build: Windows 11 on ARM64 (see §2).
 
 Contents
@@ -30,6 +32,8 @@ Contents
 9. [Tests](#9-tests)
 10. [Limits and open points](#10-limits-and-open-points)
 11. [Source map and commits](#11-source-map-and-commits)
+12. [Upstream fixes: taken and not taken](#12-upstream-fixes-taken-and-not-taken)
+13. [Test list for the broadcast PC](#13-test-list-for-the-broadcast-pc)
 
 ---
 
@@ -54,20 +58,26 @@ Untagged use is unchanged: no new OSC addresses, no events, same replies (§6).
 ### Build on the Windows-on-ARM laptop (x64 target)
 
 The build machine is ARM64. The broadcast PCs are x64. Build x64 with the ARM64-hosted MSVC tools.
-A full build takes about 2 minutes. Dependencies (about 280 MB) are cached in `build\external`.
+A first build takes about 5 minutes with the download of the dependencies (about 280 MB, cached in
+`build\external`), a later one about 1 minute.
 
 ```powershell
 $env:CMAKE_POLICY_VERSION_MINIMUM = '3.5'   # CMake 4.x and the old ExternalProjects
-cmake -S src -B build -G "Visual Studio 17 2022" -A x64 -T host=ARM64 `
-  "-DCMAKE_GENERATOR_INSTANCE=C:/Program Files/Microsoft Visual Studio/2022/Community" `
-  "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+cmake -S src -B build -G "Visual Studio 18 2026" -A x64 -T host=ARM64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
 cmake --build build --config Release --parallel 12
 ```
 
 - Quote every `-D...=x.y` argument. PowerShell splits an unquoted argument at the dot.
-- On an x64 build machine, remove `-T host=ARM64` (and the generator instance if Visual Studio is in
-  its default location).
-- The runnable output is the whole folder `build\shell\Release`.
+- Since December 2026 the laptop has Visual Studio 2026 (MSVC 14.51) only. Builds before that used
+  Visual Studio 2022: for that one the generator is `"Visual Studio 17 2022"`.
+- On an x64 build machine, remove `-T host=ARM64`.
+- The build output is the whole folder `build\shell\Release` (257 files). It runs, but it is **not the
+  complete package**. The official release zip has 46 more files that no build makes: the media scanner
+  (`casparcg-scanner-*.exe`), the `cg20.fth.*` templates, `casparcg_auto_restart.bat` and the docs.
+  Copy the build over an existing folder; do not replace the folder with it.
+- `casparcg.exe` needs a Visual C++ x64 runtime at least as new as the compiler (now 14.51). An older
+  `msvcp140.dll` can crash it. The deployed folders carry the runtime next to the executable: the 10 DLLs
+  of `VC\Redist\MSVC\14.51.*\x64\Microsoft.VC145.CRT`. The PC then needs no installation.
 
 ### Run on the laptop
 
@@ -79,9 +89,10 @@ cmake --build build --config Release --parallel 12
 
 ### Deploy to a broadcast PC
 
-1. Copy `build\shell\Release` to the PC (for example next to the current server).
-2. Keep the PC's `casparcg.config`. The fork reads the same configuration file.
-3. Install the latest Microsoft Visual C++ x64 runtime.
+1. Copy the complete folder (`D:\AetherSuite\CasparCG` on the laptop) to the PC, next to the current server.
+   Do not overwrite the current one: it is the way back.
+2. Copy the PC's `casparcg.config` into it. The fork reads the same configuration file.
+3. The Visual C++ runtime is in the folder (see above). Nothing to install.
 4. CPU: AVX2 is recommended for 2.5 and required from 2.6.
 5. Point PlayOut's "CasparCG executable" setting at the new `casparcg.exe`.
 
@@ -546,7 +557,7 @@ ONAIR 1-10 <next row> CLEAR 1-20                 (on the row after it)
   them. A second producer cannot open an input that the first one still holds.
 - `ONAIR … PLAY 1-20 DECKLINK 1` also works, but it is deferred (§3.4): the input opens after the cut,
   so the picture comes some frames late.
-- To test on the broadcast PC: a live row between two clips, two live rows in a row, a live row with
+- To test on the broadcast PC (§13): a live row between two clips, two live rows in a row, a live row with
   no input signal (the take may stay `starting`; with `STALL` it fails over).
 
 **Stop.** `CLEAR 1-10` (event `offair … (clear)`), then clear the graphics layers. The fallback stays
@@ -559,7 +570,11 @@ meanwhile. The relaunch planner can adopt the state directly, with no OSC infere
 **Engine crash.** `instance` changes, the queue and the log are gone. PlayOut's existing relaunch and
 resume flow (PR #21) plays the row again. With tags it re-adopts by id.
 
-### 8.3 PlayOut code that would change (not done yet)
+### 8.3 PlayOut code that would change
+
+> Written before the integration. PlayOut has it now: the `QUEUE`/`ONAIR`/`FALLBACK`/`EVENTS` builders and
+> parsers in `src-tauri/src/amcp.rs`, the fork mode in `src/services/caspar.ts`, and the stdin pipe with
+> `EXIT` (§8.4) in `caspar_process.rs`. The code is the reference; the list below is history.
 
 These files are PlayOut's protected core. Each change needs the owner's approval.
 
@@ -617,13 +632,21 @@ frame, which graphics.
 |---|---|---|
 | `harness.py` | 112 | Progressive 50p channel: TAG, QUEUE with SEEK/LENGTH, every queued item starts on its event frame and plays each source frame once, on-air actions on the first frame of b and c, `ONAIR RAN`, the take recipe, EXPECT `409`, REMOVE, unknown tag `404`, refused commands `403`, fallback after the last item, fallback yields to AUTO, the §7 fix (q − p = 40 frames), CLEAR events, EVENTS since, OSC latch. Interlaced PAL channel: queue with LENGTH/SEEK in fields, field-exact. **1080i5000 channel** (the broadcast format): queue, on-air actions on the item's first field, fallback on the field after the last one, the §7 fix. |
 | `extra.py` | 31 | `BEGIN`/`COMMIT` with QUEUE and ONAIR, PLAY drops the queue, `CLEAR AFTER`, decoder stall over HTTP: 1.2 s of stream, 25 ticks without frames, then `stalled`, `offair (stall)`, `onair slate (stall)`. `ONAIR … PLAY 1-20 DECKLINK 1` is accepted without opening a device and runs after the cut (it fails there: the laptop has no card). |
-| `fillers.py` | 82 | Absolute fallback path outside the media folder (with and without extension, missing → 404, QUEUE INFO `current`). F2: `LOADBG` + `PLAY` into an empty layer with a fallback set gives no fallback event and no `empty replaced by fallback` log line; `QUEUE` without AUTO and `STOP` start no fallback; a real item that ends still falls back on the same tick. `FALLBACK LIST`: empty or missing folder → 404, rotation in name order with counted tags and `file`, `ended`/`offair (auto)`/`onair (auto)` on one tick 20 frames apart, recording checked frame by frame (each filler shows its 20 frames once, gapless after the item before), AUTO and PLAY replace a filler, fillers return after the AUTO item, a broken file skipped without a gap and reported as `actionfailed`, all files broken → `stalled (fallback)`, `SHUFFLE NOREPEAT 2`, LIST and clip replace each other, QUEUE INFO `mode`/`files`/`current`, OSC sixth argument. |
+| `fillers.py` | 96 | Absolute fallback path outside the media folder (with and without extension, missing → 404, QUEUE INFO `current`). F2: `LOADBG` + `PLAY` into an empty layer with a fallback set gives no fallback event and no `empty replaced by fallback` log line; `QUEUE` without AUTO and `STOP` start no fallback; a real item that ends still falls back on the same tick. `FALLBACK LIST`: empty or missing folder → 404, rotation in name order with counted tags and `file`, `ended`/`offair (auto)`/`onair (auto)` on one tick 20 frames apart, recording checked frame by frame (each filler shows its 20 frames once, gapless after the item before), AUTO and PLAY replace a filler, fillers return after the AUTO item, a broken file skipped without a gap and reported as `actionfailed`, all files broken → `stalled (fallback)`, `SHUFFLE NOREPEAT 2`, LIST and clip replace each other, QUEUE INFO `mode`/`files`/`current`, OSC sixth argument. |
 | `regress.py` | 22 | Untagged use shows no new OSC addresses; every new OSC address; `INFO` carries tags; a real `CG ADD` of PlayOut's `playout/advisory.html` as a deferred on-air action. |
+| `cg_escape.py` | 22 | `CG ADD`, `CG UPDATE` and `ONAIR … CG ADD` with PlayOut's own escaping: a probe template must receive the JSON byte for byte (Greek, quotes, `\`, line breaks, U+2028, an SVG). Then the real `advisory.html` is drawn on a 1080i50 channel and saved as PNG. `cg_escape.py --compare <a> <b>` compares the pictures of two builds. |
+| `audio_streams.py` | 15 | One tone per source channel: stereo, mono, 8 mono tracks, 4 channels without a layout, and audio tracks before the video. Prints which tone reaches which output channel. |
 | `stdin_cpu.ps1` | — | Idle CPU with stdin at end-of-file against a console stdin. |
 | `stdin_exit.py` | — | Starts the server as PlayOut does (no window, piped stdin): idle CPU with the pipe open, graceful `EXIT`, idle CPU after the pipe closes. Run it on the fork and on stock. |
 
 Result on the laptop (x64 under emulation), 2026-10-15: **165 of 165 checks pass**.
 2026-10-16, branch `playout/fallback-list`: the 165 plus `fillers.py` (82): **247 of 247**.
+
+2026-12-24, on `9e143206` (baseline) and on `6dee72e0` (with the merge), both built with Visual Studio 2026:
+**298 of 298 on both**. The advisory pictures and the audio table are the same on both. `fillers.py` checks single
+frames and is sensitive to load: while other builds ran on the laptop it lost 1 or 2 checks on each build, and passed
+96 of 96 when run again. Once, on the same busy laptop, a freshly started server accepted no AMCP connection for 37 s;
+10 of 10 later starts (5 per build) answered in 1.0 s. Not explained; watch for it.
 
 `stdin_exit.py` on the laptop:
 
@@ -659,8 +682,7 @@ Notes:
   open decoder, and the engine does not limit the queue depth yet.
 - **Upstream fixes after v2.5.1 are merged** (`origin/v2.5.x`, merge `520596b2`: CEF crashes, the
   channel monitor snapshot race, DeckLink v210 colours and others). They touch none of the fork's
-  files. After the merge the build is clean and all 165 checks pass. Merge `origin/v2.5.x` again
-  when upstream adds fixes, and re-run the tests.
+  files. Merge `origin/v2.5.x` again when upstream adds fixes, and re-run the tests (last: §12).
 
 ---
 
@@ -694,3 +716,45 @@ full test kit runs on the last one:
 
 CasparCG is GPL-3. If the fork is given to anyone outside the organisation, its source must be
 offered too. PlayOut talks to it over the network and is not affected.
+
+---
+
+## 12. Upstream fixes: taken and not taken
+
+Reviewed 2026-12-24, on top of `9e143206`. The fork stays on 2.5.1: merges only, no rebase, no move to `master`.
+
+| Commit | What it does | Decision |
+|---|---|---|
+| `77393a32` (`v2.5.x`) | FFmpeg 9 removed `all_channel_counts` from the audio sink. | **Merged.** It was the only commit missing from `v2.5.x`. It is not only about FFmpeg 9: the new code stops setting the option from FFmpeg 8 on, and this fork uses FFmpeg 8.1.2. So our audio path changed; `audio_streams.py` gives the same table on both builds. |
+| `685c2317` (`master`) | `CG UPDATE` for HTML templates escapes `\`, line breaks and tabs in the server. | **Not taken: it breaks the rating bug with today's PlayOut.** See below. |
+| `a566b544` (`master`) | `APPLY` on a DeckLink consumer without VANC crashed the server. | **Not needed.** VANC and `APPLY` came after 2.5.1. This base has neither, so there is no crash to fix, and the patch has nothing to apply to. |
+| `a2a8e228` (`master`) | Matches streams to filter inputs correctly. | **Not taken.** Our base has the bug: a file with a skipped track (for example a commentary-flagged one) before two or more audio tracks plays **without sound** (`audio_streams.py`, `flagged`, on both builds). Our files do not have this layout: PlayoutTranscode always writes one video track, then one audio track, and stereo, mono, 8 mono tracks, 4 channels and audio before video are all correct. The patch rewrites 91 lines of the producer that plays every clip, so the risk is larger than the gain. Look at it again if untranscoded files go on air (F1). |
+
+**Why `685c2317` stays out.** The html producer puts the data into `update("…")` and escapes only `"`. PlayOut
+knows this and doubles every `\` itself (`escape_cg_data` in `src-tauri/src/amcp.rs`). With `685c2317` the server
+doubles them again. The template then receives `\\"` where the JSON has `\"`, `JSON.parse` fails, and `advisory.html`
+silently continues with an empty object: no error reply, wrong or old graphics on air. It happens for every payload
+with a quote inside a text; a custom logo SVG always has them. A `\` or a line break alone still parses, but the text
+shows a literal `\\` or `\n`. Plain Greek text without these is not affected. Tested live with a trial build:
+0 of 15 test payloads (each with an SVG) arrive intact, against 15 of 15 without it.
+
+To take it later, both sides must change together: PlayOut sends the data with the plain AMCP escaping
+(`escape_amcp_data`) to a server that escapes, and with `escape_cg_data` to one that does not. It needs a way to tell
+them apart (the version string, or a new reply field). PlayOut must stay compatible with the baseline build, or a
+rollback of the engine alone breaks the graphics.
+
+---
+
+## 13. Test list for the broadcast PC
+
+The laptop has no DeckLink card. Nothing here is verified yet. Run it off air, with the old folder kept.
+
+1. **Start.** The new folder with the PC's own `casparcg.config`. The log shows `2.5.1 6dee72e0`, the DeckLink card, and no `[error]`.
+2. **DeckLink output.** 1080i50: picture, field order (a crawl and a fast pan), colours (bars on a scope), embedded audio on the right channels, lip sync. One hour with no `late`/`dropped` frames in the log.
+3. **External keyer.** With `<keyer>external</keyer>`: fill and key on both outputs, the logo and the rating with soft edges, no black box, and nothing left on the key after `CLEAR`.
+4. **DeckLink input.** `PLAY 1-20 DECKLINK 1`: picture, sound, delay. Then a live row between two clips, two live rows in a row, and a live row without a signal (§8.2, §10).
+5. **`APPLY` without VANC.** Send `APPLY 1-<consumer index> OP47 00` to the running DeckLink consumer. Expected: `400 ERROR` (this base has no such command) and the output continues.
+6. **Rating and warnings.** One row with 16, explanation and two warnings, with the station's own logo: the same picture and timing as with the old folder.
+7. **Queue and fallback on air format.** Three rows back to back, an edit during playback, an empty queue: the fallback starts without black.
+8. **CPU and GPU load** against the old folder, same playlist.
+9. **Way back.** Point Aether to the old folder and start. Measure the time (goal: under 10 minutes).
