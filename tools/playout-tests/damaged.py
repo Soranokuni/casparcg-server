@@ -126,7 +126,8 @@ def play(amcp, osc, number, name, stream, packets, right, seek=0, length=FRAMES)
     # The event of a take can be one tick later than its picture. The next check counts the pictures themselves.
     check(f"  it lasts its {length} pictures", ticks * fields in (length, length - fields), f"{ticks} ticks")
     rows = timeline(rec, 50)
-    start = (first_index(rows, "b", 0) or 0) - length
+    # From the length on: a recording can begin with an older picture, and that can be one of clip b.
+    start = (first_index(rows, "b", 0, length) or 0) - length
     shown = [r["n"] if r["clip"] == "a" else None for r in rows[max(start, 0):max(start, 0) + length]]
     wrong = [k for k, n in enumerate(shown, seek) if n is None or n // fields != k % 128 // fields]
     first = min(packets, default=0) * fields if stream != "a" else 0

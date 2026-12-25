@@ -760,7 +760,9 @@ give the same result, advisory pictures and audio table on `6dee72e0`. What chan
 | Memory of 8 waiting items (MXF; mp4) | 2397; 1764 MB | 957; 674 MB |
 
 2026-12-25, branch `playout/2.5.1-html`, on `2ae21da5`: **532 of 532** (the 523 and `cg_load.py`).
-The same day, branch `playout/2.5.1-air`: **647 of 647** (the 532, `damaged.py` and `leak.py`). The build before the F1 package
+The same day, `playout/2.5.1` at `c32ed024` (with `playout/2.5.1-air`), a clean build: **647 of 647** in one run (the 532,
+`damaged.py` and `leak.py`). With the real Aether: 30 rows of real files, whole, trimmed and as sub-clips, 190 of 190
+checks, no frame lost in 180 s. The build before the F1 package
 passed 40 of the first 52 checks of `damaged.py`. 500 clips cleared while they open: 2078 handles before, 2066 after; before, about 55 stayed
 for each clip. Memory grows by 200 to 300 MB in the first 500 and then stays: 3000 cycles.
 With every core busy, 20 such clips a second pile up on any build, because closing one takes longer than that. When it
