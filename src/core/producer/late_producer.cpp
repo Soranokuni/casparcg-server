@@ -91,10 +91,12 @@ class late_producer final : public frame_producer
         try {
             open_on_worker();
         } catch (...) {
+            {
+                std::lock_guard<std::mutex> lock(state_->mutex);
+                state_->failed = true;
+            }
             // No stack trace: that takes too long for a tick.
             CASPAR_LOG(error) << L"[queue] " << path_ << L" could not be opened: no thread for it.";
-            std::lock_guard<std::mutex> lock(state_->mutex);
-            state_->failed = true;
         }
     }
 
