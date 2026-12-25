@@ -20,6 +20,7 @@ CODECS = {  # video and audio options
     "h264.mp4": "-c:v libx264 -crf 8 -g 25 -bf 2 -c:a aac -b:a 192k",
     "hevc.mp4": "-c:v libx265 -crf 8 -x265-params log-level=none:keyint=25:min-keyint=25 -c:a aac -b:a 192k",
     "mpeg2.mov": "-c:v mpeg2video -q:v 1 -g 12 -bf 2 -c:a pcm_s16le",
+    "xdcam.mxf": "-c:v mpeg2video -pix_fmt yuv422p -q:v 1 -g 12 -bf 2 -c:a pcm_s16le",
 }
 CASES = [  # file, stream, damaged packets, the picture is right again from here on
     ("prores.mov", "v", (), 0),
@@ -35,6 +36,11 @@ CASES = [  # file, stream, damaged packets, the picture is right again from here
     ("hevc.mp4", "v", (), 0),
     ("hevc.mp4", "v", (60,), 75),
     ("mpeg2.mov", "v", (60,), 72),
+    ("xdcam.mxf", "v", (), 0),
+    ("xdcam.mxf", "v", (60,), 72),
+    ("xdcam.mxf", "v", range(60, 68), 72),
+    ("xdcam.mxf", "v", (0,), 12),
+    ("xdcam.mxf", "a", range(40, 48), 0),
     ("h264.mp4", "a", (40,), 0),
     ("h264.mp4", "a", range(40, 48), 0),
 ]
@@ -49,7 +55,7 @@ def make(name, stream, packets):
                   f"geq=lum='{media.BITS}':cb='{media.chroma(u)}':cr='{media.chroma(v)}'")
         click = f"aevalsrc='if(lt(mod(t,0.2),0.02),0.5*sin(2*PI*1000*t),0)':s=48000:d={FRAMES / 50}"
         subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source, "-f", "lavfi",
-                        "-i", click, *CODECS[name].split(), "-pix_fmt", "yuv422p10le" if "prores" in name else "yuv420p",
+                        "-i", click, "-pix_fmt", "yuv422p10le" if "prores" in name else "yuv420p", *CODECS[name].split(),
                         "-ac", "2", good], check=True)
     probe = subprocess.run([os.path.join(os.path.dirname(FFMPEG), "ffprobe"), "-v", "error", "-select_streams", stream,
                             "-show_entries", "packet=pos,size", "-of", "csv=p=0", good],
