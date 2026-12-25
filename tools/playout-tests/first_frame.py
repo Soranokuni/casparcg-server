@@ -172,6 +172,24 @@ def takes_1080i(amcp, osc):
     check("every field of the first two clips is on air once", len(pictures) == 40 and not wrong, str(dict(list(wrong.items())[:8])))
 
 
+def other_rates(amcp, osc):
+    """No gap between queued clips on a channel with 25 pictures a second either."""
+    expect(amcp, "SET 2 MODE 1080p2500", 202, "channel 2 to 1080p25")
+    time.sleep(1.0)
+    gaps = collections.Counter()
+    for n in range(8):
+        amcp.cmd(f"PLAY 2-10 clipa LENGTH 20 TAG p{n}")
+        amcp.cmd(f"QUEUE 2-10 clipb LENGTH 3 AUTO TAG q{n}")
+        amcp.cmd(f"QUEUE 2-10 clipc LENGTH 20 AUTO TAG r{n}")
+        check(f"1080p25, round {n} runs through", osc.wait_event(2, 10, "onair", f"r{n}", 5))
+        events = {(e["kind"], e["tag"]): e["frame"] for e in json_reply(amcp, "EVENTS 2-10")["events"]}
+        on = [events.get(("onair", f"{t}{n}"), 0) for t in "pqr"]
+        gaps[(on[1] - on[0], on[2] - on[1])] += 1
+    check("1080p25: LENGTH 20 and LENGTH 3 last 20 and 3 ticks", set(gaps) == {(20, 3)}, str(dict(gaps)))
+    amcp.cmd("CLEAR 2-10")
+    expect(amcp, "SET 2 MODE PAL", 202, "channel 2 back to PAL")
+
+
 def main():
     make_media()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Trickle)
@@ -183,6 +201,7 @@ def main():
 
     slow_clip(amcp, osc)
     short_clips(amcp, osc)
+    other_rates(amcp, osc)
     loop(amcp, osc)
     takes_1080i(amcp, osc)
 
