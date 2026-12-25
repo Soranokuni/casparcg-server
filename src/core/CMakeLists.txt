@@ -29,6 +29,7 @@ set(SOURCES
 		producer/frame_producer.cpp
 		producer/filler_list.cpp
 		producer/frame_producer_registry.cpp
+		producer/late_producer.cpp
 		producer/layer.cpp
 		producer/stage.cpp
 
@@ -71,6 +72,7 @@ set(HEADERS
 		producer/frame_producer.h
 		producer/filler_list.h
 		producer/frame_producer_registry.h
+		producer/late_producer.h
 		producer/layer.h
 		producer/layer_item.h
 		producer/stage.h

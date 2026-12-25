@@ -25,6 +25,7 @@
 
 #include "filler_list.h"
 #include "frame_producer.h"
+#include "late_producer.h"
 
 #include "../frame/draw_frame.h"
 #include "../video_format.h"
@@ -397,6 +398,7 @@ struct layer::impl
                 }
             }
 
+            open_waiting();
             report_failed(background_, background_info_);
             for (auto& item : queue_) {
                 report_failed(item.producer, item.info);
@@ -556,6 +558,23 @@ struct layer::impl
         }
     }
 
+    int waiting() const
+    {
+        return (background_ != frame_producer::empty() ? 1 : 0) + static_cast<int>(queue_.size());
+    }
+
+    // The items next in line hold an open decoder, so they are ready at the cut. The ones behind them
+    // are opened when they move up.
+    void open_waiting()
+    {
+        foreground_->open(); // taken before it came near
+        background_->open();
+        const auto limit = static_cast<std::size_t>(queue_open_limit());
+        for (std::size_t n = 0; n < queue_.size() && n + 1 < limit; ++n) {
+            queue_[n].producer->open();
+        }
+    }
+
     void queue_push(spl::shared_ptr<frame_producer> producer, bool auto_play, item_info info)
     {
         if (background_ == frame_producer::empty()) {
@@ -671,10 +690,10 @@ struct layer::impl
         result.fallback_active     = fallback_active_;
 
         if (background_ != frame_producer::empty()) {
-            result.waiting.push_back({background_info_.tag, background_->name(), auto_play_});
+            result.waiting.push_back({background_info_.tag, background_->name(), auto_play_, background_->is_open()});
         }
         for (const auto& item : queue_) {
-            result.waiting.push_back({item.info.tag, item.producer->name(), item.auto_play});
+            result.waiting.push_back({item.info.tag, item.producer->name(), item.auto_play, item.producer->is_open()});
         }
 
         return result;
@@ -724,6 +743,7 @@ void layer::queue_push(spl::shared_ptr<frame_producer> producer, bool auto_play,
 {
     impl_->queue_push(std::move(producer), auto_play, std::move(info));
 }
+int                  layer::waiting() const { return impl_->waiting(); }
 int                  layer::queue_clear(const std::wstring& after_tag) { return impl_->queue_clear(after_tag); }
 bool                 layer::queue_remove(const std::wstring& tag) { return impl_->queue_remove(tag); }
 layer::attach_result layer::attach_actions(const std::wstring& tag, const std::shared_ptr<item_actions>& actions)

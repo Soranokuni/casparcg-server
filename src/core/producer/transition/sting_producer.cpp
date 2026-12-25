@@ -396,6 +396,10 @@ class sting_producer : public frame_producer
     bool is_ready() override { return dst_producer_->is_ready(); }
 
     bool has_failed() const override { return dst_producer_->has_failed(); }
+
+    void open() override { dst_producer_->open(); }
+
+    bool is_open() const override { return dst_producer_->is_open(); }
 };
 
 spl::shared_ptr<frame_producer> create_sting_producer(const frame_producer_dependencies&     dependencies,

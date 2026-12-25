@@ -53,6 +53,7 @@
 #include <core/producer/filler_list.h>
 #include <core/producer/frame_producer.h>
 #include <core/producer/frame_producer_registry.h>
+#include <core/producer/late_producer.h>
 #include <core/producer/layer.h>
 #include <core/producer/stage.h>
 #include <core/producer/transition/sting_producer.h>
@@ -390,13 +391,16 @@ std::future<std::wstring> reply_from_stage(command_context&                     
 
 // Basic Commands
 
-// The producer for LOADBG, PLAY and QUEUE, wrapped in its transition or sting.
-spl::shared_ptr<frame_producer> create_background_producer(command_context& ctx)
+// The producer for LOADBG, PLAY and QUEUE, wrapped in its transition or sting. With open_later a video
+// file is checked, but opened when the item comes near (late_producer.h).
+spl::shared_ptr<frame_producer> create_background_producer(command_context& ctx, bool open_later = false)
 {
     auto channel = ctx.channel.raw_channel;
 
-    auto new_producer = ctx.static_context->producer_registry->create_producer(
-        get_producer_dependencies(channel, ctx), ctx.parameters);
+    auto dependencies       = get_producer_dependencies(channel, ctx);
+    dependencies.open_later = open_later;
+
+    auto new_producer = ctx.static_context->producer_registry->create_producer(dependencies, ctx.parameters);
 
     if (new_producer == frame_producer::empty())
         CASPAR_THROW_EXCEPTION(file_not_found() << msg_info(!ctx.parameters.empty() ? ctx.parameters[0] : L""));
@@ -1862,8 +1866,23 @@ std::future<std::wstring> queue_command(command_context& ctx)
     const auto            expect = take_expect(ctx.parameters, 1);
     const core::item_info info{take_tag(ctx.parameters, 1), nullptr};
     const bool            auto_play = contains_param(L"AUTO", ctx.parameters);
-    const auto            producer  = create_background_producer(ctx);
     const int             index     = ctx.layer_index();
+
+    // An open clip holds a decoder and pictures in memory: only the next items keep them. The count may be
+    // old when the item is added (BEGIN ... COMMIT). Then a far item is open early, as it always was, and a
+    // near one is opened on the next tick.
+    int waiting = 0;
+    if (core::queue_open_limit() > 0) {
+        ctx.channel.raw_channel->stage()
+            ->invoke_sync([&](core::stage_sync_ops& s) {
+                if (const auto* layer = s.find_layer(index)) {
+                    waiting = layer->waiting();
+                }
+            })
+            .get();
+    }
+    const bool open_later = core::queue_open_limit() > 0 && waiting >= core::queue_open_limit();
+    const auto producer   = create_background_producer(ctx, open_later);
 
     return reply_from_stage(ctx, L"QUEUE", [=](core::stage_sync_ops& s) -> std::wstring {
         auto& layer = s.get_layer(index);
@@ -1952,7 +1971,8 @@ std::future<std::wstring> queue_info_command(command_context& ctx)
             const auto& item = snapshot.waiting[n];
             json << (n > 0 ? L"," : L"") << L"{\"tag\":" << json_string(item.tag)
                  << L",\"producer\":" << json_string(item.producer)
-                 << L",\"auto\":" << (item.auto_play ? L"true" : L"false") << L"}";
+                 << L",\"auto\":" << (item.auto_play ? L"true" : L"false")
+                 << L",\"open\":" << (item.open ? L"true" : L"false") << L"}";
         }
         json << L"]";
 

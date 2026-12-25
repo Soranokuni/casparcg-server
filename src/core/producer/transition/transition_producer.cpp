@@ -372,6 +372,10 @@ class transition_producer : public frame_producer
     bool is_ready() override { return dst_producer_->is_ready(); }
 
     bool has_failed() const override { return dst_producer_->has_failed(); }
+
+    void open() override { dst_producer_->open(); }
+
+    bool is_open() const override { return dst_producer_->is_open(); }
 };
 
 spl::shared_ptr<frame_producer> create_transition_producer(const spl::shared_ptr<frame_producer>& destination,

@@ -96,6 +96,7 @@ struct layer_snapshot
         std::wstring tag;
         std::wstring producer;
         bool         auto_play = false;
+        bool         open      = true; // false: the file is opened when the item comes near
     };
 
     bool                      exists = false;
