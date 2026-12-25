@@ -19,6 +19,7 @@ the engine state from OSC file paths and positions. Everything else stays stock 
 - `6dee72e0` (2026-12-24) — merge of `origin/v2.5.x` again. What came in and what stayed out: §12.
 - Branch `playout/2.5.1-f1` (2026-12-25, package F1): the first cut is exact, a file without a picture is
   reported and skipped, far queue items open later, and a way to test the error failover (§11).
+- Branch `playout/2.5.1-html` (2026-12-25): commands sent while a template loads are neither lost nor swapped (§6).
 - Target: x64 broadcast PCs. Development and build: Windows 11 on ARM64 (see §2).
 
 Contents
@@ -511,6 +512,11 @@ dropped packet delays an event; it never loses it. A client should:
   `LOOP` and `CALL … SEEK` during playback are unchanged.
 - **A file without a picture is no longer on air as black.** Stock sent an empty frame when a file
   ended before its first picture; the clip counted as ready. A file with sound only still plays.
+- **Commands to an HTML template keep their order, and none is lost during the first load of the page.** Stock
+  could run them out of order, or before the page had its functions: the end of an iframe counted as the end
+  of the page. A page with an iframe now gets them when the page itself has loaded, or 5 s after the iframe if
+  it has not finished by then; a page whose script takes longer than that can still lose commands, as in stock
+  (`cg_load.py`). As in stock, nothing is held back after `RELOAD`.
 - **New log lines** at info level: `[event] …`, and warnings for stalls and failovers.
 - **ffmpeg `frame_number()`** never wraps before the first frame (§7).
 - **Console input on Windows.** When stdin is not a console (a closed pipe, a file, no handle) and a
@@ -712,6 +718,8 @@ frame, which graphics.
 | `fault.py` | 34 | The error failover, frame by frame: to the next AUTO item, the fallback, a filler, nothing; on the first and the second field; two failures in a row. |
 | `depth.py` | 44 | 12 items: the first three open, handles and threads of the rest, exact cuts through the whole queue, a file deleted while it waits. A clip with a key file and a failing producer far back in the queue. Eight takes in a row, then `CALL … SEEK` and a wrong `CALL`. Ten clips of 1 s in a row, from a server that answers 0 to 4.5 s late, without a gap; an item opens 30 s before its turn, on 50p and 1080i50. The queue is cut and taken while files open. A file replaced while it waits. |
 | `cg_escape.py` | 22 | `CG ADD`, `CG UPDATE` and `ONAIR … CG ADD` with PlayOut's own escaping: a probe template must receive the JSON byte for byte (Greek, quotes, `\`, line breaks, U+2028, an SVG). Then the real `advisory.html` is drawn on a 1080i50 channel and saved as PNG. `cg_escape.py --compare <a> <b>` compares the pictures of two builds. |
+| `cg_load.py` | 9 | `CALL`s sent while a page loads: a page with a quick iframe and a slow script, and 60 pages with 60 commands each. All arrive, in order. A page with a picture that never arrives gets them too. |
+| `cg_blank.py` | 2 | Not part of `run_all.ps1`. Eight moving pages for some seconds: is a picture ever missing (§10)? |
 | `audio_streams.py` | 15 | One tone per source channel: stereo, mono, 8 mono tracks, 4 channels without a layout, and audio tracks before the video. Prints which tone reaches which output channel. |
 | `stdin_cpu.ps1` | — | Idle CPU with stdin at end-of-file against a console stdin. |
 | `stdin_exit.py` | — | Starts the server as PlayOut does (no window, piped stdin): idle CPU with the pipe open, graceful `EXIT`, idle CPU after the pipe closes. Run it on the fork and on stock. |
@@ -738,6 +746,8 @@ give the same result, advisory pictures and audio table on `6dee72e0`. What chan
 | Ticks from `PLAY` to on air, both builds in turn, quiet PC (32 takes each): 1080p25 H.264; 1080i50 MXF; a second mp4 | 4.6; 2.05; 3.65 | 4.9; 2.3; 3.85 (the median is the same) |
 | `failed.py` as first written: checks passed | 26 of 53 | 53 of 53 |
 | Memory of 8 waiting items (MXF; mp4) | 2397; 1764 MB | 957; 674 MB |
+
+2026-12-25, branch `playout/2.5.1-html`, on `2ae21da5`: **532 of 532** (the 523 and `cg_load.py`).
 
 A recording can begin with an old picture: a channel without a consumer keeps its last one (stock behaviour).
 
@@ -770,6 +780,14 @@ Notes:
 - **A clip that is closed while it is still opening leaves about 325 Windows handles behind**, in stock
   code too (measured on `6dee72e0`: 24 clips queued and cleared at once, 7800 handles). A clip that had a
   second to open leaves none. It costs no memory, but a client should not queue and clear in quick turns.
+- **Pictures of HTML pages can go missing on the laptop, with a `<screen>` consumer and a loaded graphics card.**
+  `cg_blank.py 90` with eight moving pages, two WebGL pages in Chrome as the load, a fresh server each time: with a
+  plain screen consumer 13 of 22 runs lost pictures, 12 to 677 of about 35,800; without one 0 of 11; with
+  `<gpu-texture>true</gpu-texture>` in `<screen>` 0 of 5. A page that does not move can stay away until it paints
+  again. In the one case traced, the page had painted and its picture was handed to the card, but the texture read
+  back empty. Keeping the two OpenGL contexts from working at the same time does not help. The cause is not proven:
+  a small OpenGL program that does the same work did not show it. The laptop draws through Mesa on D3D12, and no
+  other driver was tested: §13, step 14. Nothing was changed in the engine for this.
 - **CG on-air commands are not frame-exact**: one frame after the cut with the template loaded (§3.4).
 - **`SWAP`** moves layers without events. A swapped layer keeps its fallback setting, the index does not.
 - **Tags must be unique per layer** for exact results (§3.1).
@@ -800,6 +818,7 @@ Notes:
 | `src/core/producer/fault/` | New: `[FAULT] THROW`, registered in `src/shell/server.cpp` only with `<fault-injection>` (§4.6). |
 | `src/core/producer/frame_producer.h` and the wrappers (registry proxy, transition, sting, separated) | `has_failed()`, `open()`, `is_open()`. |
 | `src/modules/ffmpeg/producer/av_producer.cpp` | Starts with four pictures ready, not one (§6); `has_failed()`. |
+| `src/modules/html/producer/html_producer.cpp` | One queue for the commands of a template (§6). |
 | `src/core/CMakeLists.txt` | Lists the new files. |
 | `tools/playout-tests/` | The live test kit. |
 
@@ -826,6 +845,8 @@ Package F1 (branch `playout/2.5.1-f1`), each with a test that fails on the build
 6. `fix(ffmpeg)`: a trim with only sound left is not `failed`; `fix(core)`: items open in time for short clips
    and slow disks; `fix(core)`: no thread for a waiting item is a failure of that item only (tested once with a
    build that throws there).
+
+Branch `playout/2.5.1-html`: two `fix(html)` commits, commands sent while a template loads (`cg_load.py`).
 
 CasparCG is GPL-3. If the fork is given to anyone outside the organisation, its source must be
 offered too. PlayOut talks to it over the network and is not affected.
@@ -878,4 +899,8 @@ Copy `h264_tta_undecodable.mkv` and `pmtchange.ts` (`D:\AetherSuite\test-media\f
 11. **A slow share** (F1). Rows from the network disk under load (a large copy running): no `stalled (failed)` for a good file.
 12. **A deep queue** (F1). 8 rows of the station's own files: memory of `casparcg.exe` against the old folder, `QUEUE 1-10 INFO` shows `open` true for the first three, every cut clean. Then rows of 2 to 3 seconds in a row: each is open before its turn.
 13. **Graphics at the cut** (F1). A row with a rating bug after a row without: count the frames between the cut and the bug on a recording of the output (§3.4 has the laptop's numbers).
-14. **Way back.** Point Aether to the old folder and start. Measure the time (goal: under 10 minutes).
+14. **Missing graphics under load** (§10). Server running with the kit's `casparcg.config`, Chrome open on
+    `gpu_load.html` in two windows: `python -I cg_blank.py 90 --screen`, five times, then the same without `--screen`. Expected `2/2 checks
+    passed` each time. If pictures are missing only with `--screen`, set `<gpu-texture>true</gpu-texture>` in the
+    `<screen>` of the PC's config and run `--screen-gpu`.
+15. **Way back.** Point Aether to the old folder and start. Measure the time (goal: under 10 minutes).
