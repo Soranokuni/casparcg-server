@@ -239,6 +239,64 @@ def sound_only(amcp):
         amcp.cmd(f"CLEAR {LAYER}")
 
 
+def not_failed(amcp):
+    """What plays without a new picture, or not yet, is no failure."""
+    path = os.path.join(MEDIA, "tail.mov")
+    if not os.path.exists(path):  # 1 s of pictures, 2 s of sound
+        clip = os.path.join(MEDIA, "clipa.mov")
+        ffmpeg("-t", "1", "-i", clip, "-t", "5", "-i", clip, "-map", "0:v", "-map", "1:a", "-c", "copy", path)
+        info = subprocess.run([os.path.join(os.path.dirname(FFMPEG), "ffprobe"), "-v", "error", "-show_entries",
+                               "stream=codec_type,duration", "-of", "csv=p=0", path], capture_output=True, text=True)
+        print("NOTE tail.mov:", info.stdout.split())
+    cases = [("a trim that begins where only sound is left", "tail SEEK 70 LENGTH 20"),
+             ("a trim over the end of the pictures", "tail SEEK 40 LENGTH 50"),
+             ("SEEK to the last picture", "short3 SEEK 2"),
+             ("LENGTH 1", "clipa LENGTH 1"), ("LENGTH 2", "clipa LENGTH 2"), ("LENGTH 3", "clipa LENGTH 3")]
+    for n, (name, clip) in enumerate(cases):
+        for layer in ("1-10", "3-10"):
+            last = json_reply(amcp, f"EVENTS {layer}")["last"]
+            amcp.cmd(f"PLAY {layer} {clip} TAG g{n}")
+            deadline = time.time() + 3
+            events = []
+            while time.time() < deadline and not {"onair", "ended"} <= set(events):
+                events = [e["kind"] for e in json_reply(amcp, f"EVENTS {layer} {last}")["events"] if e["tag"] == f"g{n}"]
+                time.sleep(0.02)
+            check(f"{name}, {layer}: on air and ends", sorted(events) == ["ended", "onair"], str(events))
+            amcp.cmd(f"CLEAR {layer}")
+    log = Log(amcp)
+    amcp.cmd(f"PLAY {LAYER} badge_tl TAG still")
+    check("a picture file goes on air", log.wait("onair", "still", 2) is not None)
+    # An input without a signal waits, on air and in the queue.
+    code, _ = amcp.cmd(f'QUEUE {LAYER} "udp://127.0.0.1:18099" AUTO TAG live')
+    time.sleep(1.5)
+    check("an input without a signal is not reported in the queue", code == 202 and log.of("live") == [], str(log.of("live")))
+    amcp.cmd(f"PLAY {LAYER}")
+    time.sleep(1.5)
+    check("nor when it is taken", not [e for e in log.of("live") if e[1] == "failed"], str(log.of("live")))
+    amcp.cmd(f"CLEAR {LAYER}")
+
+
+def dead_last(amcp):
+    """A dead item with nothing behind it: the fallback, else what happens at the end of any queue."""
+    for fallback in (True, False):
+        amcp.cmd(f"FALLBACK {LAYER} slate LOOP TAG slate" if fallback else f"FALLBACK {LAYER} CLEAR")
+        log = Log(amcp)
+        amcp.cmd(f"PLAY {LAYER} clipa LENGTH 40 TAG la")
+        amcp.cmd(f"QUEUE {LAYER} dead_sound AUTO TAG l1")
+        amcp.cmd(f"ONAIR {LAYER} l1 PLAY 1-31 badge_tl")
+        amcp.cmd(f"QUEUE {LAYER} dead_open AUTO TAG l2")
+        amcp.cmd(f"ONAIR {LAYER} l2 PLAY 1-34 badge_br")
+        ended = log.wait("ended", "la", 3)
+        slate = log.wait("onair", "slate", 1)
+        name = "with a fallback" if fallback else "without a fallback"
+        check(f"two dead ones at the end, {name}", ended is not None and (slate is not None) == fallback,
+              str([(e["kind"], e["tag"], e["reason"]) for e in log.get()]))
+        badges = [json_reply(amcp, f"QUEUE {x} INFO")["foreground"] for x in ("1-31", "1-34")]
+        check(f"their on-air actions never run, {name}", all(b is None or b["producer"] == "empty" for b in badges), str(badges))
+        amcp.cmd(f"CLEAR {LAYER}")
+    amcp.cmd(f"FALLBACK {LAYER} CLEAR")
+
+
 def main():
     make_media()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Slow)
@@ -251,6 +309,8 @@ def main():
     dead_in_queue(amcp)
     slow_files(amcp)
     sound_only(amcp)
+    not_failed(amcp)
+    dead_last(amcp)
 
     server.shutdown()
     failed = [r for r in harness.RESULTS if not r[1]]

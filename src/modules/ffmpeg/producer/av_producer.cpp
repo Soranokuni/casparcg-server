@@ -125,6 +125,8 @@ class Decoder
 
   public:
     std::shared_ptr<AVCodecContext> ctx;
+    std::atomic<bool>               fed     = {false}; // PlayOut fork: a packet of the file was handed over
+    std::atomic<bool>               decoded = {false}; // PlayOut fork: a frame came out
 
     Decoder() = default;
 
@@ -201,6 +203,7 @@ class Decoder
                         }
                     } else {
                         FF_RET(ret, "avcodec_receive_frame");
+                        decoded = true;
 
                         // TODO: Maybe Fixed in:
                         // https://github.com/FFmpeg/FFmpeg/commit/33203a08e0a26598cb103508327a1dc184b27bc6
@@ -292,6 +295,9 @@ class Decoder
 
     void push(std::shared_ptr<AVPacket> packet)
     {
+        if (packet) {
+            fed = true;
+        }
         if (eof) {
             return;
         }
@@ -944,9 +950,9 @@ struct AVProducer::Impl
 
             warning_debounce = 0;
 
-            // PlayOut fork: the file ended without a frame, or it has a video stream that gave no picture.
-            // An empty frame used to go out here: the clip counted as ready and went on air as black.
-            if (!delivered_ && !video_filter_.frame && (!audio_filter_.frame || video_filter_.sink)) {
+            // PlayOut fork: the file ended without a frame, or none of its pictures can be decoded. An empty
+            // frame used to go out here: the clip counted as ready and went on air as black.
+            if (!delivered_ && !video_filter_.frame && (!audio_filter_.frame || !can_decode_video())) {
                 if (!failed_.exchange(true)) {
                     CASPAR_LOG(warning) << print() << " No video frame in the file.";
                 }
@@ -1180,6 +1186,15 @@ struct AVProducer::Impl
     }
 
   private:
+    // PlayOut fork: false when the decoder of a video stream got packets and gave no picture. A trim that
+    // begins after the last picture, where only sound is left, is not such a case.
+    bool can_decode_video()
+    {
+        return std::none_of(decoders_.begin(), decoders_.end(), [](auto& p) {
+            return p.second.ctx->codec_type == AVMEDIA_TYPE_VIDEO && p.second.fed && !p.second.decoded;
+        });
+    }
+
     bool want_packet()
     {
         return std::any_of(decoders_.begin(), decoders_.end(), [](auto& p) { return p.second.want_packet(); });
