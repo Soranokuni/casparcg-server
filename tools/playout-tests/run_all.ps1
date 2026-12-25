@@ -9,7 +9,7 @@ param(
     [string]$PlayOutDir = 'D:\AetherSuite\PlayOut',
     [string]$Label = 'last',
     [string[]]$Scripts = @('harness.py', 'first_frame.py', 'extra.py', 'regress.py', 'fillers.py',
-                            'failed.py', 'fault.py', 'depth.py', 'cg_escape.py', 'audio_streams.py')
+                            'failed.py', 'fault.py', 'depth.py', 'cg_escape.py', 'cg_load.py', 'audio_streams.py')
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot

@@ -11,7 +11,7 @@ powershell -File tools\playout-tests\run_all.ps1 [-ExeDir build\shell\Release] [
 advisory template, starts the server hidden on AMCP port 5260 / OSC port 6260, runs `harness.py`,
 `first_frame.py` (every take and cut frame by frame), `extra.py`, `regress.py`, `fillers.py` (absolute fallback, F2,
 `FALLBACK LIST`), `failed.py` (files without a picture, slow files), `fault.py` (error failover, with a producer that
-throws on purpose), `depth.py` (a queue of 12), `cg_escape.py` (template data and the advisory picture) and
+throws on purpose), `depth.py` (a queue of 12), `cg_escape.py` (template data and the advisory picture), `cg_load.py` (commands while a page loads) and
 `audio_streams.py`, and stops the server. `-Label` keeps the results in `captures\<name>`; compare
 two builds with `python -I cg_escape.py --compare <a> <b>`. Each script writes a `.log` next to it.
 
@@ -19,6 +19,8 @@ Other tools:
 
 - `dump.py rec1.mkv [width height] [first last]` prints the decoded timeline of a recording.
 - `cg_cut.py [cuts]` measures how many pictures after the cut an `ONAIR ... CG` command shows (server running).
+- `cg_blank.py [seconds] [--screen]` looks for missing pictures of moving HTML pages (server running).
+  Open `gpu_load.html` in Chrome, in two windows, as the load.
 - `selfcheck.py` checks the decoder against the source clips.
 - `stdin_cpu.ps1` measures idle CPU with stdin at end-of-file against a console stdin.
 - `stdin_exit.py <folder> [<folder> ...]` starts each server as PlayOut does (no window, piped stdin)
