@@ -160,6 +160,7 @@ def takes_1080i(amcp, osc):
             gaps[events[("onair", f"u{n}")] - events[("onair", f"t{n}")]] += 1
     check("every taken clip lasts 10 ticks (LENGTH 20 fields)", set(gaps) == {10}, str(dict(gaps)))
     rows = timeline(rec, 50)
+    rows = rows[max((first_index(rows, "a", 0) or 0) - 1, 0):]  # a recording can begin with an older picture
     for k in range(1, len(rows)):
         if rows[k]["clip"] == "a" and rows[k]["n"] == 0 and (rows[k - 1]["clip"], rows[k - 1]["n"]) != ("a", 0):
             pictures += 1
