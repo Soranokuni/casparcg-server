@@ -25,6 +25,7 @@
 
 #include "filler_list.h"
 #include "frame_producer.h"
+#include "late_producer.h"
 
 #include "../frame/draw_frame.h"
 #include "../video_format.h"
@@ -73,11 +74,15 @@ struct layer::impl
     item_info                                  background_info_;
     std::deque<queued_item>                    queue_;
     fallback_config                            fallback_;
+    item_info                                  fallback_info_; // of FALLBACK <clip>, for "stalled (failed)"
     bool                                       fallback_active_ = false;
     bool                                       filler_stalled_  = false; // "stalled (fallback)" was reported
     bool                                       ended_reported_  = false;
     bool                                       fg_delivered_    = false; // the foreground has delivered a frame
     int                                        stall_count_     = 0;     // ticks without a new frame since then
+    const frame_producer*                      opening_item_    = nullptr; // the first waiting item that is not ready
+    int                                        opening_ticks_   = 0;     // ticks that it has been opening
+    int                                        slow_ticks_      = 0;     // ticks that the disk still counts as slow
     std::int64_t                               frames_left_     = 0;
     std::vector<layer_event>                   events_;
     std::vector<std::shared_ptr<item_actions>> pending_actions_;
@@ -146,10 +151,44 @@ struct layer::impl
     const std::wstring& visible_tag() const { return switch_.active ? switch_.visible_tag : foreground_info_.tag; }
     const std::wstring& visible_file() const { return switch_.active ? switch_.visible_file : foreground_info_.file; }
 
+    // An item that will never show a frame is reported once, as soon as that is certain. That can be long
+    // before its turn. It stays in the queue, so the client's view of the queue stays right.
+    void report_failed(const spl::shared_ptr<frame_producer>& producer, item_info& info)
+    {
+        if (info.failed || !producer->has_failed())
+            return;
+
+        info.failed = true;
+        CASPAR_LOG(warning) << L"[layer] " << producer->print() << L" has no frame to show.";
+        emit("stalled", info.tag, "failed", info.file);
+    }
+
+    // The new foreground has no frame to show: the next AUTO item takes its place, else the fallback.
+    // Unlike fail_over(), what is on air stays on air until the replacement is ready.
+    bool skip_failed()
+    {
+        if (auto_play_ && background_ != frame_producer::empty()) {
+            play("error", true);
+            return true;
+        }
+        if (foreground_ == fallback_.producer)
+            return false;
+        return activate_fallback("error");
+    }
+
     void report_switch()
     {
         if (!switch_.active)
             return;
+
+        while (foreground_->has_failed()) {
+            if (foreground_ == fallback_.producer) {
+                foreground_info_.failed = true; // reported in prepare()
+            }
+            report_failed(foreground_, foreground_info_);
+            if (!skip_failed())
+                return; // tried again on the next tick
+        }
 
         if (!foreground_->is_ready()) {
             switch_.waited += 1;
@@ -279,6 +318,12 @@ struct layer::impl
         stall_count_     = 0;
     }
 
+    // FALLBACK <clip> is set and can show a picture.
+    bool has_usable_clip() const
+    {
+        return fallback_.producer != frame_producer::empty() && !fallback_.producer->has_failed();
+    }
+
     // Puts the fallback on air. With a filler list it also moves on to the next filler; with a single
     // clip it does nothing while that clip is on air.
     bool activate_fallback(const char* reason)
@@ -287,7 +332,7 @@ struct layer::impl
             return next_filler(reason);
         }
 
-        if (fallback_.producer == frame_producer::empty())
+        if (!has_usable_clip())
             return false;
 
         if (!fallback_active_ || foreground_ != fallback_.producer) {
@@ -310,7 +355,7 @@ struct layer::impl
             if (!fallback_.list->exhausted()) {
                 return false;
             }
-            const bool has_slate = fallback_.producer != frame_producer::empty();
+            const bool has_slate = has_usable_clip();
             if (!filler_stalled_) {
                 filler_stalled_ = true;
                 CASPAR_LOG(warning) << L"[layer] No filler could be opened. "
@@ -364,6 +409,13 @@ struct layer::impl
                 for (const auto& failure : fallback_.list->take_failures()) {
                     emit("actionfailed", fallback_.tag, failure.reason, failure.file);
                 }
+            }
+
+            open_waiting();
+            report_failed(fallback_.producer, fallback_info_);
+            report_failed(background_, background_info_);
+            for (auto& item : queue_) {
+                report_failed(item.producer, item.info);
             }
 
             // An empty foreground (nothing played yet, or after STOP) never counts as ended: a
@@ -489,12 +541,27 @@ struct layer::impl
             CASPAR_LOG_CURRENT_EXCEPTION();
 
             // PlayOut fork: hand over to the AUTO background or the fallback instead of going black.
+            const auto failed = foreground_;
             if (fail_over("error")) {
                 try {
                     auto frame = foreground_->receive(field, nb_samples);
-                    return frame ? frame : foreground_->last_frame(field);
+                    if (!frame) {
+                        frame = foreground_->last_frame(field);
+                    }
+                    if (frame) {
+                        return frame;
+                    }
                 } catch (...) {
                     CASPAR_LOG_CURRENT_EXCEPTION();
+                    stop("error");
+                    return draw_frame{};
+                }
+                // Nothing to show yet, for example because a clip never starts on a second field: the last
+                // good picture fills the gap.
+                try {
+                    return failed->last_frame(field);
+                } catch (...) {
+                    return draw_frame{};
                 }
             }
 
@@ -513,6 +580,65 @@ struct layer::impl
             background_ = frame_producer::empty();
             return draw_frame{};
         }
+    }
+
+    int waiting() const
+    {
+        return (background_ != frame_producer::empty() ? 1 : 0) + static_cast<int>(queue_.size());
+    }
+
+    // Fields until an item ends. Unknown (still opening) and endless count as very long.
+    static double remaining(const spl::shared_ptr<frame_producer>& producer)
+    {
+        if (producer == frame_producer::empty() || producer->has_failed())
+            return 0;
+        const auto frames = producer->nb_frames();
+        return frames == std::numeric_limits<std::uint32_t>::max()
+                   ? std::numeric_limits<double>::max()
+                   : std::max(0.0, static_cast<double>(frames) - producer->frame_number());
+    }
+
+    // The items next in line hold an open decoder, so they are ready at the cut. The ones behind them
+    // are opened when they move up, but at the latest 30 seconds before their turn, one after the other:
+    // many short clips. When an item needs more than a second to get ready, the disk is slow (or it is an input
+    // without a signal): then all waiting items are opened, as without a limit, for the next 10 minutes.
+    void open_waiting()
+    {
+        foreground_->open(); // taken before it came near
+        background_->open();
+
+        const auto limit = static_cast<std::size_t>(queue_open_limit());
+        if (limit == 0 || queue_.empty()) {
+            opening_item_ = nullptr;
+            return;
+        }
+
+        if (opening_item_ && opening_ticks_ > format_desc_.hz) {
+            slow_ticks_ = static_cast<int>(600 * format_desc_.hz);
+        } else if (slow_ticks_ > 0) {
+            --slow_ticks_;
+        }
+
+        const auto            lead    = 30 * format_desc_.fps;
+        const bool            slow    = slow_ticks_ > 0;
+        auto                  ahead   = remaining(foreground_) + remaining(background_);
+        const frame_producer* opening = nullptr;
+        const auto            look    = [&](frame_producer& producer) {
+            if (!opening && !producer.is_ready() && !producer.has_failed())
+                opening = &producer;
+        };
+        look(*background_);
+
+        for (std::size_t n = 0; n < queue_.size(); ++n) {
+            const auto& producer = queue_[n].producer;
+            if (n + 1 < limit || ahead < lead || slow) {
+                producer->open();
+                look(*producer);
+            }
+            ahead += remaining(producer);
+        }
+        opening_ticks_ = opening && opening == opening_item_ ? opening_ticks_ + 1 : 0;
+        opening_item_  = opening;
     }
 
     void queue_push(spl::shared_ptr<frame_producer> producer, bool auto_play, item_info info)
@@ -630,10 +756,10 @@ struct layer::impl
         result.fallback_active     = fallback_active_;
 
         if (background_ != frame_producer::empty()) {
-            result.waiting.push_back({background_info_.tag, background_->name(), auto_play_});
+            result.waiting.push_back({background_info_.tag, background_->name(), auto_play_, background_->is_open()});
         }
         for (const auto& item : queue_) {
-            result.waiting.push_back({item.info.tag, item.producer->name(), item.auto_play});
+            result.waiting.push_back({item.info.tag, item.producer->name(), item.auto_play, item.producer->is_open()});
         }
 
         return result;
@@ -683,6 +809,7 @@ void layer::queue_push(spl::shared_ptr<frame_producer> producer, bool auto_play,
 {
     impl_->queue_push(std::move(producer), auto_play, std::move(info));
 }
+int                  layer::waiting() const { return impl_->waiting(); }
 int                  layer::queue_clear(const std::wstring& after_tag) { return impl_->queue_clear(after_tag); }
 bool                 layer::queue_remove(const std::wstring& tag) { return impl_->queue_remove(tag); }
 layer::attach_result layer::attach_actions(const std::wstring& tag, const std::shared_ptr<item_actions>& actions)
@@ -691,6 +818,9 @@ layer::attach_result layer::attach_actions(const std::wstring& tag, const std::s
 }
 void layer::set_fallback(const fallback_config& config)
 {
+    if (impl_->fallback_.producer != config.producer) {
+        impl_->fallback_info_ = item_info{config.tag, nullptr};
+    }
     impl_->fallback_       = config;
     impl_->filler_stalled_ = false;
     if (config.list) {

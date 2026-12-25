@@ -59,6 +59,7 @@ struct item_info
     std::wstring                  tag;
     std::shared_ptr<item_actions> actions;
     std::wstring                  file; // a filler's file name, for the events (FALLBACK LIST)
+    bool                          failed = false; // "stalled (failed)" was reported
 };
 
 class filler_list;
@@ -95,6 +96,7 @@ struct layer_snapshot
         std::wstring tag;
         std::wstring producer;
         bool         auto_play = false;
+        bool         open      = true; // false: the file is opened when the item comes near
     };
 
     bool                      exists = false;

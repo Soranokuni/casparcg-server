@@ -38,6 +38,7 @@
 #include <core/mixer/image/image_mixer.h>
 #include <core/producer/cg_proxy.h>
 #include <core/producer/color/color_producer.h>
+#include <core/producer/fault/fault_producer.h>
 #include <core/producer/frame_producer.h>
 #include <core/video_channel.h>
 #include <core/video_format.h>
@@ -128,6 +129,12 @@ struct server::impl
 
     void start()
     {
+        // PlayOut fork: a producer that fails on purpose, for the failover tests. Never on air.
+        if (env::properties().get(L"configuration.playout.fault-injection", false)) {
+            CASPAR_LOG(warning) << L"Fault injection is on (<playout><fault-injection>). Do not use this server on air.";
+            producer_registry_->register_producer_factory(L"Fault Producer", core::create_fault_producer);
+        }
+
         setup_video_modes(env::properties());
         CASPAR_LOG(info) << L"Initialized video modes.";
 

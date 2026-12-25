@@ -125,6 +125,8 @@ class Decoder
 
   public:
     std::shared_ptr<AVCodecContext> ctx;
+    std::atomic<bool>               fed     = {false}; // PlayOut fork: a key frame of the file was handed over
+    std::atomic<bool>               decoded = {false}; // PlayOut fork: a frame came out
 
     Decoder() = default;
 
@@ -201,6 +203,7 @@ class Decoder
                         }
                     } else {
                         FF_RET(ret, "avcodec_receive_frame");
+                        decoded = true;
 
                         // TODO: Maybe Fixed in:
                         // https://github.com/FFmpeg/FFmpeg/commit/33203a08e0a26598cb103508327a1dc184b27bc6
@@ -292,6 +295,9 @@ class Decoder
 
     void push(std::shared_ptr<AVPacket> packet)
     {
+        if (packet && (packet->flags & AV_PKT_FLAG_KEY)) {
+            fed = true;
+        }
         if (eof) {
             return;
         }
@@ -730,6 +736,8 @@ struct AVProducer::Impl
     mutable boost::mutex      buffer_mutex_;
     boost::condition_variable buffer_cond_;
     std::atomic<bool>         buffer_eof_{false};
+    std::atomic<bool>         delivered_{false}; // PlayOut fork: a frame reached the buffer
+    std::atomic<bool>         failed_{false};    // PlayOut fork: no frame will ever come
     int                       buffer_capacity_ = static_cast<int>(format_desc_.fps) / 4;
 
     std::optional<caspar::executor> video_executor_;
@@ -791,8 +799,10 @@ struct AVProducer::Impl
                         return;
                     }
                 }
+                failed_ = !delivered_; // before the log: its stack trace can take a second
                 CASPAR_LOG_CURRENT_EXCEPTION();
             } catch (...) {
+                failed_ = !delivered_;
                 CASPAR_LOG_CURRENT_EXCEPTION();
             }
         });
@@ -940,6 +950,16 @@ struct AVProducer::Impl
 
             warning_debounce = 0;
 
+            // PlayOut fork: the file ended without a frame, or none of its pictures can be decoded. An empty
+            // frame used to go out here: the clip counted as ready and went on air as black.
+            if (!delivered_ && !video_filter_.frame && (!audio_filter_.frame || !can_decode_video())) {
+                if (!failed_.exchange(true)) {
+                    CASPAR_LOG(warning) << print() << " No video frame in the file.";
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+
             // TODO (fix)
             // if (start_ != AV_NOPTS_VALUE && frame.pts < start_) {
             //    seek_internal(start_);
@@ -977,6 +997,7 @@ struct AVProducer::Impl
                 buffer_cond_.wait(buffer_lock, [&] { return buffer_.size() < buffer_capacity_; });
                 if (seek_ == AV_NOPTS_VALUE) {
                     buffer_.push_back(frame);
+                    delivered_ = true;
                 }
             }
 
@@ -1012,7 +1033,8 @@ struct AVProducer::Impl
             if (frame_flush_ || !frame_) {
                 boost::lock_guard<boost::mutex> lock(buffer_mutex_);
 
-                if (!buffer_.empty()) {
+                // After a LOOP or a seek the clip goes on with what there is, as before.
+                if (!buffer_.empty() && (frame_ || can_start())) {
                     frame_          = buffer_[0].frame;
                     frame_time_     = buffer_[0].pts;
                     frame_duration_ = buffer_[0].duration;
@@ -1024,10 +1046,19 @@ struct AVProducer::Impl
         return core::draw_frame::still(frame_);
     }
 
+    // PlayOut fork: a clip starts with 4 buffered frames, or with all the frames there are. is_ready()
+    // and prev_frame() used to accept a single one: the clip then went on air, ran dry at once and
+    // showed its first frame for one tick too many. Needs buffer_mutex_.
+    bool can_start() const
+    {
+        return !buffer_.empty() &&
+               (!frame_flush_ || buffer_eof_ || static_cast<int>(buffer_.size()) >= std::min(4, buffer_capacity_));
+    }
+
     bool is_ready()
     {
         boost::lock_guard<boost::mutex> lock(buffer_mutex_);
-        return !buffer_.empty() || frame_;
+        return can_start() || frame_;
     }
 
     core::draw_frame next_frame(const core::video_field field)
@@ -1036,7 +1067,7 @@ struct AVProducer::Impl
 
         boost::lock_guard<boost::mutex> lock(buffer_mutex_);
 
-        if (buffer_.empty() || (frame_flush_ && buffer_.size() < 4)) {
+        if (!can_start()) {
             auto start    = start_.load();
             auto duration = duration_.load();
 
@@ -1155,6 +1186,16 @@ struct AVProducer::Impl
     }
 
   private:
+    // PlayOut fork: false when the decoder of a video stream got a key frame and gave no picture. A trim that
+    // begins after the last picture, where only sound is left, is not such a case. (In a .ts file it can begin
+    // behind the last key frame: then the decoder gets packets that nothing can be made of.)
+    bool can_decode_video()
+    {
+        return std::none_of(decoders_.begin(), decoders_.end(), [](auto& p) {
+            return p.second.ctx->codec_type == AVMEDIA_TYPE_VIDEO && p.second.fed && !p.second.decoded;
+        });
+    }
+
     bool want_packet()
     {
         return std::any_of(decoders_.begin(), decoders_.end(), [](auto& p) { return p.second.want_packet(); });
@@ -1238,6 +1279,7 @@ struct AVProducer::Impl
         frame_flush_ = true;
         frame_count_ = 0;
         buffer_eof_  = false;
+        failed_      = false;
 
         decoders_.clear();
 
@@ -1313,6 +1355,8 @@ core::draw_frame AVProducer::next_frame(const core::video_field field) { return 
 core::draw_frame AVProducer::prev_frame(const core::video_field field) { return impl_->prev_frame(field); }
 
 bool AVProducer::is_ready() { return impl_->is_ready(); }
+
+bool AVProducer::has_failed() const { return impl_->failed_; }
 
 AVProducer& AVProducer::seek(int64_t time)
 {

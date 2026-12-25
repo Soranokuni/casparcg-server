@@ -23,11 +23,13 @@ set(SOURCES
 		producer/transition/transition_producer.cpp
 		producer/transition/sting_producer.cpp
 		producer/route/route_producer.cpp
+		producer/fault/fault_producer.cpp
 
 		producer/cg_proxy.cpp
 		producer/frame_producer.cpp
 		producer/filler_list.cpp
 		producer/frame_producer_registry.cpp
+		producer/late_producer.cpp
 		producer/layer.cpp
 		producer/stage.cpp
 
@@ -64,11 +66,13 @@ set(HEADERS
 		producer/transition/transition_producer.h
 		producer/transition/sting_producer.h
 		producer/route/route_producer.h
+		producer/fault/fault_producer.h
 
 		producer/cg_proxy.h
 		producer/frame_producer.h
 		producer/filler_list.h
 		producer/frame_producer_registry.h
+		producer/late_producer.h
 		producer/layer.h
 		producer/layer_item.h
 		producer/stage.h

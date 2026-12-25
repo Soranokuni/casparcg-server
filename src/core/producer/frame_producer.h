@@ -112,6 +112,18 @@ class frame_producer
      * While this returns false, the previous producer will be left running for a limited number of frames.
      */
     virtual bool is_ready() = 0;
+
+    /**
+     * PlayOut fork: true when it is certain that this producer will never deliver a frame (the file did not
+     * open, or ended without one). A slow producer has not failed: it is only not ready.
+     */
+    virtual bool has_failed() const { return false; }
+
+    /**
+     * PlayOut fork: opens a producer whose opening was put off (late_producer.h). Returns at once.
+     */
+    virtual void open() {}
+    virtual bool is_open() const { return true; }
 };
 
 class const_producer : public core::frame_producer
@@ -163,6 +175,7 @@ struct frame_producer_dependencies
     video_format_desc                              format_desc;
     spl::shared_ptr<const frame_producer_registry> producer_registry;
     spl::shared_ptr<const cg_producer_registry>    cg_registry;
+    bool open_later = false; // PlayOut fork: check the file now, open it at frame_producer::open()
 
     frame_producer_dependencies(const spl::shared_ptr<core::frame_factory>&           frame_factory,
                                 const std::vector<spl::shared_ptr<video_channel>>&    channels,

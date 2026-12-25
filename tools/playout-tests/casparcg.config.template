@@ -7,6 +7,9 @@
         <template-path>@TESTDIR@/template/</template-path>
     </paths>
     <log-level>info</log-level>
+    <playout>
+        <fault-injection>true</fault-injection>
+    </playout>
     <video-modes>
         <video-mode>
             <id>t180p50</id>

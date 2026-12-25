@@ -33,6 +33,7 @@
 #include <core/frame/frame_factory.h>
 #include <core/frame/geometry.h>
 #include <core/producer/frame_producer.h>
+#include <core/producer/late_producer.h>
 #include <core/video_format.h>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -132,6 +133,8 @@ struct ffmpeg_producer : public core::frame_producer
     }
 
     bool is_ready() override { return producer_->is_ready(); }
+
+    bool has_failed() const override { return producer_->has_failed(); }
 
     std::future<std::wstring> call(const std::vector<std::wstring>& params) override
     {
@@ -347,9 +350,10 @@ spl::shared_ptr<core::frame_producer> create_producer(const core::frame_producer
     auto vfilter = get_param(L"VF", params, filter_str);
     auto afilter = get_param(L"AF", params, get_param(L"FILTER", params, L""));
 
-    try {
-        return spl::make_shared<ffmpeg_producer>(dependencies.frame_factory,
-                                                 dependencies.format_desc,
+    const auto make = [=, frame_factory = dependencies.frame_factory, format_desc = dependencies.format_desc]()
+        -> spl::shared_ptr<core::frame_producer> {
+        return spl::make_shared<ffmpeg_producer>(frame_factory,
+                                                 format_desc,
                                                  name,
                                                  path,
                                                  vfilter,
@@ -360,6 +364,14 @@ spl::shared_ptr<core::frame_producer> create_producer(const core::frame_producer
                                                  loop,
                                                  seekable,
                                                  scale_mode);
+    };
+
+    if (dependencies.open_later) {
+        return core::create_late_producer(L"ffmpeg", path, make);
+    }
+
+    try {
+        return make();
     } catch (...) {
         CASPAR_LOG_CURRENT_EXCEPTION();
     }

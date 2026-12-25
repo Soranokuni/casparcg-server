@@ -83,6 +83,7 @@ class layer final
 
     const std::wstring& foreground_tag() const;
     void                queue_push(spl::shared_ptr<frame_producer> producer, bool auto_play, item_info info);
+    int                 waiting() const; // the background and the queue
     // Removes the waiting items after the item tagged after_tag (all of them when after_tag is
     // empty or on air). Returns the number removed, or -1 when after_tag is not on the layer.
     int           queue_clear(const std::wstring& after_tag);

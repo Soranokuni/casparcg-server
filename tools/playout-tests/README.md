@@ -9,13 +9,16 @@ powershell -File tools\playout-tests\run_all.ps1 [-ExeDir build\shell\Release] [
 
 `run_all.ps1` writes `casparcg.config` from the template, makes the test media once, copies PlayOut's
 advisory template, starts the server hidden on AMCP port 5260 / OSC port 6260, runs `harness.py`,
-`extra.py`, `regress.py`, `fillers.py` (absolute fallback, F2, `FALLBACK LIST`), `cg_escape.py` (template data and the
-advisory picture) and `audio_streams.py`, and stops the server. `-Label` keeps the results in `captures\<name>`; compare
+`first_frame.py` (every take and cut frame by frame), `extra.py`, `regress.py`, `fillers.py` (absolute fallback, F2,
+`FALLBACK LIST`), `failed.py` (files without a picture, slow files), `fault.py` (error failover, with a producer that
+throws on purpose), `depth.py` (a queue of 12), `cg_escape.py` (template data and the advisory picture) and
+`audio_streams.py`, and stops the server. `-Label` keeps the results in `captures\<name>`; compare
 two builds with `python -I cg_escape.py --compare <a> <b>`. Each script writes a `.log` next to it.
 
 Other tools:
 
 - `dump.py rec1.mkv [width height] [first last]` prints the decoded timeline of a recording.
+- `cg_cut.py [cuts]` measures how many pictures after the cut an `ONAIR ... CG` command shows (server running).
 - `selfcheck.py` checks the decoder against the source clips.
 - `stdin_cpu.ps1` measures idle CPU with stdin at end-of-file against a console stdin.
 - `stdin_exit.py <folder> [<folder> ...]` starts each server as PlayOut does (no window, piped stdin)

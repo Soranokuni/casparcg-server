@@ -125,7 +125,7 @@ struct filler_list::impl
                 // A file that ffmpeg cannot read still makes a producer: it never delivers a frame.
                 // Offer a filler only once its first frame is decoded, so the cut to it is gapless.
                 const auto deadline = std::chrono::steady_clock::now() + first_frame_timeout;
-                while (producer != frame_producer::empty() && !producer->is_ready() &&
+                while (producer != frame_producer::empty() && !producer->is_ready() && !producer->has_failed() &&
                        std::chrono::steady_clock::now() < deadline && !self->is_closed()) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
