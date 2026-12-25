@@ -128,6 +128,7 @@ class destroy_producer_proxy : public frame_producer
     draw_frame           first_frame(const core::video_field field) override { return producer_->first_frame(field); }
     core::monitor::state state() const override { return producer_->state(); }
     bool                 is_ready() override { return producer_->is_ready(); }
+    bool                 has_failed() const override { return producer_->has_failed(); }
 };
 
 spl::shared_ptr<core::frame_producer> do_create_producer(const frame_producer_dependencies&     dependencies,

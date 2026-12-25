@@ -59,6 +59,7 @@ struct item_info
     std::wstring                  tag;
     std::shared_ptr<item_actions> actions;
     std::wstring                  file; // a filler's file name, for the events (FALLBACK LIST)
+    bool                          failed = false; // "stalled (failed)" was reported
 };
 
 class filler_list;

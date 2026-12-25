@@ -730,6 +730,8 @@ struct AVProducer::Impl
     mutable boost::mutex      buffer_mutex_;
     boost::condition_variable buffer_cond_;
     std::atomic<bool>         buffer_eof_{false};
+    std::atomic<bool>         delivered_{false}; // PlayOut fork: a frame reached the buffer
+    std::atomic<bool>         failed_{false};    // PlayOut fork: no frame will ever come
     int                       buffer_capacity_ = static_cast<int>(format_desc_.fps) / 4;
 
     std::optional<caspar::executor> video_executor_;
@@ -791,8 +793,10 @@ struct AVProducer::Impl
                         return;
                     }
                 }
+                failed_ = !delivered_; // before the log: its stack trace can take a second
                 CASPAR_LOG_CURRENT_EXCEPTION();
             } catch (...) {
+                failed_ = !delivered_;
                 CASPAR_LOG_CURRENT_EXCEPTION();
             }
         });
@@ -940,6 +944,16 @@ struct AVProducer::Impl
 
             warning_debounce = 0;
 
+            // PlayOut fork: the file ended without a frame, or it has a video stream that gave no picture.
+            // An empty frame used to go out here: the clip counted as ready and went on air as black.
+            if (!delivered_ && !video_filter_.frame && (!audio_filter_.frame || video_filter_.sink)) {
+                if (!failed_.exchange(true)) {
+                    CASPAR_LOG(warning) << print() << " No video frame in the file.";
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+
             // TODO (fix)
             // if (start_ != AV_NOPTS_VALUE && frame.pts < start_) {
             //    seek_internal(start_);
@@ -977,6 +991,7 @@ struct AVProducer::Impl
                 buffer_cond_.wait(buffer_lock, [&] { return buffer_.size() < buffer_capacity_; });
                 if (seek_ == AV_NOPTS_VALUE) {
                     buffer_.push_back(frame);
+                    delivered_ = true;
                 }
             }
 
@@ -1248,6 +1263,7 @@ struct AVProducer::Impl
         frame_flush_ = true;
         frame_count_ = 0;
         buffer_eof_  = false;
+        failed_      = false;
 
         decoders_.clear();
 
@@ -1323,6 +1339,8 @@ core::draw_frame AVProducer::next_frame(const core::video_field field) { return 
 core::draw_frame AVProducer::prev_frame(const core::video_field field) { return impl_->prev_frame(field); }
 
 bool AVProducer::is_ready() { return impl_->is_ready(); }
+
+bool AVProducer::has_failed() const { return impl_->failed_; }
 
 AVProducer& AVProducer::seek(int64_t time)
 {

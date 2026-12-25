@@ -133,6 +133,8 @@ struct ffmpeg_producer : public core::frame_producer
 
     bool is_ready() override { return producer_->is_ready(); }
 
+    bool has_failed() const override { return producer_->has_failed(); }
+
     std::future<std::wstring> call(const std::vector<std::wstring>& params) override
     {
         std::wstring result;

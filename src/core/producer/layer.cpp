@@ -146,10 +146,41 @@ struct layer::impl
     const std::wstring& visible_tag() const { return switch_.active ? switch_.visible_tag : foreground_info_.tag; }
     const std::wstring& visible_file() const { return switch_.active ? switch_.visible_file : foreground_info_.file; }
 
+    // An item that will never show a frame is reported once, as soon as that is certain. That can be long
+    // before its turn. It stays in the queue, so the client's view of the queue stays right.
+    void report_failed(const spl::shared_ptr<frame_producer>& producer, item_info& info)
+    {
+        if (info.failed || !producer->has_failed())
+            return;
+
+        info.failed = true;
+        CASPAR_LOG(warning) << L"[layer] " << producer->print() << L" has no frame to show.";
+        emit("stalled", info.tag, "failed", info.file);
+    }
+
+    // The new foreground has no frame to show: the next AUTO item takes its place, else the fallback.
+    // Unlike fail_over(), what is on air stays on air until the replacement is ready.
+    bool skip_failed()
+    {
+        if (auto_play_ && background_ != frame_producer::empty()) {
+            play("error", true);
+            return true;
+        }
+        if (foreground_ == fallback_.producer)
+            return false;
+        return activate_fallback("error");
+    }
+
     void report_switch()
     {
         if (!switch_.active)
             return;
+
+        while (foreground_->has_failed()) {
+            report_failed(foreground_, foreground_info_);
+            if (!skip_failed())
+                return; // tried again on the next tick
+        }
 
         if (!foreground_->is_ready()) {
             switch_.waited += 1;
@@ -364,6 +395,11 @@ struct layer::impl
                 for (const auto& failure : fallback_.list->take_failures()) {
                     emit("actionfailed", fallback_.tag, failure.reason, failure.file);
                 }
+            }
+
+            report_failed(background_, background_info_);
+            for (auto& item : queue_) {
+                report_failed(item.producer, item.info);
             }
 
             // An empty foreground (nothing played yet, or after STOP) never counts as ended: a

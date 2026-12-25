@@ -136,6 +136,8 @@ class separated_producer : public frame_producer
     core::monitor::state state() const override { return state_; }
 
     bool is_ready() override { return key_producer_->is_ready() && fill_producer_->is_ready(); }
+
+    bool has_failed() const override { return key_producer_->has_failed() || fill_producer_->has_failed(); }
 };
 
 spl::shared_ptr<frame_producer> create_separated_producer(const spl::shared_ptr<frame_producer>& fill,

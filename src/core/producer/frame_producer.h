@@ -112,6 +112,12 @@ class frame_producer
      * While this returns false, the previous producer will be left running for a limited number of frames.
      */
     virtual bool is_ready() = 0;
+
+    /**
+     * PlayOut fork: true when it is certain that this producer will never deliver a frame (the file did not
+     * open, or ended without one). A slow producer has not failed: it is only not ready.
+     */
+    virtual bool has_failed() const { return false; }
 };
 
 class const_producer : public core::frame_producer
