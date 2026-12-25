@@ -45,7 +45,6 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/regex.hpp>
 
-#include <tbb/concurrent_queue.h>
 #include <tbb/parallel_for.h>
 
 #include <mutex>
@@ -132,7 +131,8 @@ class html_client
     core::video_format_desc              format_desc_;
     bool                                 gpu_enabled_;
     bool                                 shared_texture_enable_;
-    tbb::concurrent_queue<std::wstring>  javascript_before_load_;
+    std::queue<std::wstring>             javascript_queue_;
+    std::mutex                           javascript_mutex_;
     std::atomic<bool>                    loaded_;
     std::atomic<bool>                    not_found_;
     std::queue<presentation_frame>       frames_;
@@ -292,12 +292,15 @@ class html_client
 
     void execute_javascript(const std::wstring& javascript)
     {
-        if (!loaded_) {
-            javascript_before_load_.push(javascript);
-        } else {
-            execute_queued_javascript();
-            do_execute_javascript(javascript);
+        // Always through the queue, and only the UI thread empties it: a command keeps its place, and one that
+        // arrives while the page finishes loading is seen either here or by OnLoadEnd.
+        {
+            std::lock_guard<std::mutex> lock(javascript_mutex_);
+            javascript_queue_.push(javascript);
         }
+
+        if (loaded_)
+            html::begin_invoke([=] { execute_queued_javascript(); });
     }
 
     bool OnBeforePopup(CefRefPtr<CefBrowser>          browser,
@@ -534,7 +537,8 @@ class html_client
 
     void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int httpStatusCode) override
     {
-        if (not_found_)
+        // An iframe can be ready long before the functions of the page itself exist.
+        if (not_found_ || !frame->IsMain())
             return;
 
         loaded_ = true;
@@ -610,21 +614,21 @@ class html_client
         audioResampler_ = nullptr;
     }
 
-    void do_execute_javascript(const std::wstring& javascript)
-    {
-        html::begin_invoke([=] {
-            if (browser_ != nullptr)
-                browser_->GetMainFrame()->ExecuteJavaScript(
-                    u8(javascript).c_str(), browser_->GetMainFrame()->GetURL(), 0);
-        });
-    }
-
     void execute_queued_javascript()
     {
-        std::wstring javascript;
+        CASPAR_ASSERT(CefCurrentlyOn(TID_UI));
 
-        while (javascript_before_load_.try_pop(javascript))
-            do_execute_javascript(javascript);
+        std::queue<std::wstring> queue;
+        {
+            std::lock_guard<std::mutex> lock(javascript_mutex_);
+            queue.swap(javascript_queue_);
+        }
+
+        for (; !queue.empty(); queue.pop()) {
+            if (browser_ != nullptr)
+                browser_->GetMainFrame()->ExecuteJavaScript(
+                    u8(queue.front()).c_str(), browser_->GetMainFrame()->GetURL(), 0);
+        }
     }
 
     std::wstring print() const
