@@ -794,12 +794,18 @@ Notes:
   there (seen on the old build and on F1, never on an idle PC).
 - **Pictures of HTML pages can go missing on the laptop, with a `<screen>` consumer and a loaded graphics card.**
   `cg_blank.py 90` with eight moving pages, two WebGL pages in Chrome as the load, a fresh server each time: with a
-  plain screen consumer 13 of 22 runs lost pictures, 12 to 677 of about 35,800; without one 0 of 11; with
-  `<gpu-texture>true</gpu-texture>` in `<screen>` 0 of 5. A page that does not move can stay away until it paints
-  again. In the one case traced, the page had painted and its picture was handed to the card, but the texture read
-  back empty. Keeping the two OpenGL contexts from working at the same time does not help. The cause is not proven:
-  a small OpenGL program that does the same work did not show it. The laptop draws through Mesa on D3D12, and no
-  other driver was tested: §13, step 14. Nothing was changed in the engine for this.
+  plain screen consumer 16 of 27 runs lost pictures, 12 to 677 of about 35,800. **Without a screen consumer, that is
+  with DeckLink as the only output, none in 11 runs** (no DeckLink card was there to try). With
+  `<screen><gpu-texture>true</gpu-texture></screen>` in the config, or the same by command, none in 10 runs. A page
+  that does not move can stay away until it paints again.
+  With PlayOut open and the same load, neither kind of screen lost a picture in 5 runs each.
+  Where it happens: a plain screen consumer uploads each picture to the card in an OpenGL context of its own and draws
+  it there. Builds that left out only the upload, or only the drawing, lost none (5 runs each); with both, 7 of 15 lost
+  some, also with another way to upload and with a flush after it. In the one case traced, the page had painted and its
+  picture was handed to the card, but the texture read back empty. Keeping the two contexts from working at the same
+  time does not help, and a small OpenGL program that does the same work did not show it, so whether the driver is at
+  fault is not proven. The laptop draws through Mesa on D3D12 and no other driver was tested: §13, step 14. Nothing was
+  changed in the engine for this.
 - **CG on-air commands are not frame-exact**: one frame after the cut with the template loaded (§3.4).
 - **`SWAP`** moves layers without events. A swapped layer keeps its fallback setting, the index does not.
 - **Tags must be unique per layer** for exact results (§3.1).
