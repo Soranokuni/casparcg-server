@@ -31,8 +31,11 @@
 #include <boost/property_tree/ptree.hpp>
 
 #include <algorithm>
+#include <future>
+#include <limits>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace caspar { namespace core {
 
@@ -46,6 +49,7 @@ struct late_state
     bool                            opened   = false; // producer is the real one
     bool                            failed   = false;
     bool                            closed   = false; // nobody waits for it any more
+    std::vector<std::vector<std::wstring>> calls;     // CALL before the file was open: run when it is
 };
 
 class late_producer final : public frame_producer
@@ -97,6 +101,14 @@ class late_producer final : public frame_producer
             std::lock_guard<std::mutex> lock(state->mutex);
             if (state->closed)
                 return;
+            for (const auto& params : state->calls) {
+                try {
+                    producer->call(params);
+                } catch (...) {
+                    CASPAR_LOG_CURRENT_EXCEPTION();
+                }
+            }
+            state->calls.clear();
             state->failed   = producer == frame_producer::empty();
             state->opened   = !state->failed;
             state->producer = std::move(producer);
@@ -144,8 +156,17 @@ class late_producer final : public frame_producer
     }
     std::future<std::wstring> call(const std::vector<std::wstring>& params) override
     {
-        if (!is_open()) {
-            CASPAR_THROW_EXCEPTION(invalid_operation() << msg_info("The clip is not open yet."));
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            if (!state_->opened) {
+                // No throw: AMCP would send no reply at all.
+                if (!state_->failed) {
+                    state_->calls.push_back(params);
+                }
+                std::promise<std::wstring> reply;
+                reply.set_value(L"");
+                return reply.get_future();
+            }
         }
         return get()->call(params);
     }

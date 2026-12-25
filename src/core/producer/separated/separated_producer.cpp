@@ -138,6 +138,14 @@ class separated_producer : public frame_producer
     bool is_ready() override { return key_producer_->is_ready() && fill_producer_->is_ready(); }
 
     bool has_failed() const override { return key_producer_->has_failed() || fill_producer_->has_failed(); }
+
+    void open() override
+    {
+        key_producer_->open();
+        fill_producer_->open();
+    }
+
+    bool is_open() const override { return key_producer_->is_open() && fill_producer_->is_open(); }
 };
 
 spl::shared_ptr<frame_producer> create_separated_producer(const spl::shared_ptr<frame_producer>& fill,

@@ -24,6 +24,44 @@ def usage():
     return int(out[0]) / 1e6, int(out[1]), int(out[2])
 
 
+def keyed_and_fault(amcp, osc):
+    """Every kind of file item opens at its turn: also a clip with a key file, and the test producer."""
+    for name in ("keyed.mov", "keyed_A.mov"):
+        shutil.copyfile(os.path.join(MEDIA, "clipa.mov"), os.path.join(MEDIA, name))
+    amcp.cmd("PLAY 1-10 clipa LENGTH 40 TAG k0")
+    for n, clip in enumerate(["clipb", "clipc", "clipb", "clipc", "keyed", '"[FAULT]" THROW 10 clipb', "clipa"], 1):
+        amcp.cmd(f"QUEUE 1-10 {clip} LENGTH 25 AUTO TAG k{n}")
+    waiting = json_reply(amcp, "QUEUE 1-10 INFO")["waiting"]
+    check("a clip with a key file waits closed", [w["open"] for w in waiting if w["tag"] == "k5"] == [False], str(waiting))
+    check("it goes on air at its turn, and so does the one after", osc.wait_event(1, 10, "onair", "k7", 8))
+    events = json_reply(amcp, "EVENTS 1-10")["events"]
+    onair = {e["tag"]: e["frame"] for e in events if e["kind"] == "onair"}
+    check("no gap before it and after it", (onair.get("k5", 0) - onair.get("k4", 0), onair.get("k6", 0) -
+                                            onair.get("k5", 0)) == (25, 25), str(onair))
+    amcp.cmd("CLEAR 1-10")
+
+
+def early_call(amcp):
+    """CALL on an item that was taken before its file was open: a reply, and the seek is done."""
+    amcp.cmd("PLAY 1-10 clipa TAG c0")
+    for n in range(1, 9):
+        amcp.cmd(f"QUEUE 1-10 clipb TAG c{n}")
+    for n in range(1, 9):
+        expect(amcp, "PLAY 1-10", 202, f"PLAY number {n} in a row")
+    code, _ = amcp.cmd("CALL 1-10 SEEK 40")
+    check("CALL on a clip that is not open yet is answered", code == 202, str(code))
+    deadline = time.time() + 3
+    frame = 0
+    while time.time() < deadline:
+        info = json_reply(amcp, "QUEUE 1-10 INFO")["foreground"]
+        if info["tag"] == "c8" and not info["starting"]:
+            frame = info["frame"]
+            break
+        time.sleep(0.01)
+    check("and the seek is done", frame >= 40, str(frame))
+    amcp.cmd("CLEAR 1-10")
+
+
 def main():
     osc = OscWatch()
     osc.start()
@@ -74,6 +112,9 @@ def main():
     check("the file that vanished is reported and skipped", "d8" not in onair and
           [e["reason"] for e in events if e["tag"] == "d8"] == ["failed"], str([e for e in events if e["tag"] == "d8"]))
     amcp.cmd("CLEAR 1-10")
+
+    keyed_and_fault(amcp, osc)
+    early_call(amcp)
 
     failed = [r for r in harness.RESULTS if not r[1]]
     print(f"\n{len(harness.RESULTS) - len(failed)}/{len(harness.RESULTS)} checks passed")

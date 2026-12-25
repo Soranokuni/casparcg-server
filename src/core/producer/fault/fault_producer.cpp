@@ -69,6 +69,8 @@ class fault_producer final : public frame_producer
     std::uint32_t             nb_frames() const override { return producer_->nb_frames(); }
     bool                      is_ready() override { return producer_->is_ready(); }
     bool                      has_failed() const override { return producer_->has_failed(); }
+    void                      open() override { producer_->open(); }
+    bool                      is_open() const override { return producer_->is_open(); }
 };
 
 } // namespace
