@@ -50,6 +50,7 @@ Contents
 | **On-air actions** | Commands attached to an item run when the item goes on air. Stage commands (rating, TP, clears, mixer) show on the item's first frame. | `ONAIR <tag> <command>` |
 | **Fallback and stall failover** | When the queue runs dry, a decoder stalls or a producer fails, the layer switches to the next item, to a warm emergency clip or to a folder of fillers, instead of freezing or going black. | `FALLBACK`, `FALLBACK LIST`, `FALLBACK CLEAR`, `FALLBACK STALL` |
 | **Optimistic concurrency** | Queue edits carry `EXPECT <tag on air>`. The engine refuses a stale edit with `409`, so a rundown edit can never race the cut. | `EXPECT <tag>` |
+| **Graphics state** | Whether the server can show HTML pages now. | `HTML INFO` |
 | **Bug fix** | `PLAY … SEEK n` followed by `LOADBG … AUTO` no longer skips the clip (§7). | — |
 
 Untagged use is unchanged: no new OSC addresses, no events, same replies (§6).
@@ -160,7 +161,7 @@ with no help from the client. Each item keeps its own `AUTO` flag, `SEEK`, `LENG
 - The next three waiting items (the background and two more) hold an open decoder, so they are ready
   at the cut. A video file queued behind them is only looked up (a missing file gives `404` at any
   depth). It is opened when it moves up into the first three, on a worker thread, so a slow disk never
-  blocks a tick. No command is refused for depth. The number is `<playout><queue-open>` (§4.6).
+  blocks a tick. No command is refused for depth. The number is `<playout><queue-open>` (§4.7).
   Two cases open more: an item whose turn is less than 30 seconds away (many short clips in a row, one after
   the other), and every item at once for 10 minutes after a waiting one needed more than a second to get ready
   (a slow disk; an input without a signal counts too). The 10 minutes belong to the layer and end with `CLEAR`.
@@ -446,7 +447,27 @@ Events of a filler (and `actionfailed` of a filler that could not be opened) hav
 {"seq":31,"frame":1930,"time":1792147563096,"kind":"onair","tag":"fallback:2","reason":"auto","file":"f2.mov"}
 ```
 
-### 4.6 Settings in `casparcg.config`
+### 4.6 HTML INFO
+
+```
+HTML INFO
+```
+
+Reply `201 HTML INFO OK` and one line of JSON: can this server show HTML pages now?
+
+```json
+{"state":"ready"}
+```
+
+- `ready`: yes.
+- `failed`: CEF did not start. No HTML until the server starts again: `CG ADD` of a template answers `404`.
+- `notanswering`: CEF gave no answer for 0.5 s. It can recover.
+
+The command does not belong to a channel, so it answers while a channel waits. A client must ignore fields that it does
+not know, and show a state that it does not know as unknown, not as a fault. A server without this command answers
+`400 ERROR`.
+
+### 4.7 Settings in `casparcg.config`
 
 Both are optional. Without them the server behaves as described here.
 
@@ -517,6 +538,22 @@ dropped packet delays an event; it never loses it. A client should:
   of the page. A page with an iframe now gets them when the page itself has loaded, or 5 s after the iframe if
   it has not finished by then; a page whose script takes longer than that can still lose commands, as in stock
   (`cg_load.py`). As in stock, nothing is held back after `RELOAD`.
+- **A CEF that stands still costs only the HTML graphics.** Stock waited for it without a limit: a `CG ADD` or
+  `PLAY [HTML]` never answered and every later command of the channel waited behind it, `PLAY` and `QUEUE` too, for
+  all clients; a `CLEAR` of a page stopped the picture of the channel. Now a page that CEF does not even begin to open
+  within 5 s is given up: `CG ADD` answers `501` (an on-air one gives `actionfailed`), `PLAY [HTML]` answers `404` like
+  every clip that cannot be opened, with an error in the log, and
+  the next ones are refused after 0.1 s until CEF answers again. So one take can be up to 5 s late, once for each time
+  that CEF stands still: when it was sent behind that `CG ADD` on the same channel. An on-air `CG ADD` waits outside the
+  channel: the cut loses no picture, other on-air `CG` commands wait with it. A page that is slow to load is not
+  affected: loading is not waited for. `CLEAR` never waits, and commands to an open page never did: they run in order
+  when CEF goes on (`cg_stuck.py`). `EXIT` still waits for CEF, as in stock.
+- **A server that starts while the one before it still ends has graphics.** Both use the folder `cef-cache` and CEF
+  does not start with one that is in use: `Failed to initialize CEF`, and no HTML until the next start. Now the server
+  waits up to 2 s for the folder and then takes the first free one of `cef-cache-2`, `-3` and `-4`; a normal start does
+  not wait (`restart.py`). The log says which one. With none free it runs without HTML and does not try: the try makes
+  the server that has the folder open a Chrome window, and that server then did not end on `EXIT`. What a page keeps in its local storage stays in the folder it was
+  written to. Two servers that start in the same moment can still both see the folder free. Windows only.
 - **A damaged packet costs its own pictures, not the rest of the clip.** Stock ended the decoder at the first error
   that ffmpeg returned for a packet: the picture (or the sound) stopped until the end of the clip, while ffmpeg
   itself goes on with the next packet. Now the packet is skipped, with one warning in the log for each run of them.
@@ -729,9 +766,11 @@ frame, which graphics.
 | `depth.py` | 44 | 12 items: the first three open, handles and threads of the rest, exact cuts through the whole queue, a file deleted while it waits. A clip with a key file and a failing producer far back in the queue. Eight takes in a row, then `CALL … SEEK` and a wrong `CALL`. Ten clips of 1 s in a row, from a server that answers 0 to 4.5 s late, without a gap; an item opens 30 s before its turn, on 50p and 1080i50. The queue is cut and taken while files open. A file replaced while it waits. |
 | `cg_escape.py` | 22 | `CG ADD`, `CG UPDATE` and `ONAIR … CG ADD` with PlayOut's own escaping: a probe template must receive the JSON byte for byte (Greek, quotes, `\`, line breaks, U+2028, an SVG). Then the real `advisory.html` is drawn on a 1080i50 channel and saved as PNG. `cg_escape.py --compare <a> <b>` compares the pictures of two builds. |
 | `cg_load.py` | 9 | `CALL`s sent while a page loads: a page with a quick iframe and a slow script, and 60 pages with 60 commands each. All arrive, in order. A page with a picture that never arrives gets them too. |
+| `cg_stuck.py` | 21 | The thread of CEF is suspended, for 3 s and for longer: the page of the first comes, the page of the second is refused, takes, `CLEAR`, other channels and the picture go on, and pages open again afterwards. An on-air `CG ADD` that is the first to find it so costs no picture. When CEF goes on just at the limit, the page runs and the reply says so, or neither. `CG UPDATE`, `INVOKE`, `NEXT`, `STOP` and `CALL` do not wait and run in order later. |
+| `restart.py` | 13 | Run at the end of `run_all.ps1`, with servers of its own, all from the same folder: one starts 1 s before the one before it ends, one beside a server that goes on, and one with no free CEF cache, which runs without graphics; `HTML INFO` says so. `EXIT` with an open page, right after `CLEAR` of one, and without CEF: exit code 0 within 4 s. |
 | `cg_blank.py` | 2 | Not part of `run_all.ps1`. Eight moving pages for some seconds: is a picture ever missing (§10)? |
 | `damaged.py` | 109 | Clips of 200 pictures in ProRes, H.264, HEVC and MPEG-2 with some packets zeroed, picture or sound: only the damaged pictures are lost, the clicks in the sound are in their places, the next item starts on time. |
-| `leak.py` | 6 | Handles, threads and memory of the server after 200 clips cleared while they open and 20 files that do not open. `leak.py 2000` for a longer look. |
+| `leak.py` | 12 | Handles, threads and memory of the server after 200 clips cleared while they open and 20 files that do not open. The same after 200 HTML pages, each in place of the one before or cleared: no old page goes on running, and CEF still answers after pages that are cleared at once. `leak.py 2000` for a longer look. |
 | `audio_streams.py` | 15 | One tone per source channel: stereo, mono, 8 mono tracks, 4 channels without a layout, and audio tracks before the video. Prints which tone reaches which output channel. |
 | `stdin_cpu.ps1` | — | Idle CPU with stdin at end-of-file against a console stdin. |
 | `stdin_exit.py` | — | Starts the server as PlayOut does (no window, piped stdin): idle CPU with the pipe open, graceful `EXIT`, idle CPU after the pipe closes. Run it on the fork and on stock. |
@@ -760,13 +799,21 @@ give the same result, advisory pictures and audio table on `6dee72e0`. What chan
 | Memory of 8 waiting items (MXF; mp4) | 2397; 1764 MB | 957; 674 MB |
 
 2026-12-25, branch `playout/2.5.1-html`, on `2ae21da5`: **532 of 532** (the 523 and `cg_load.py`).
-The same day, branch `playout/2.5.1-air`: **647 of 647** (the 532, `damaged.py` and `leak.py`). The build before the F1 package
+The same day, `playout/2.5.1` at `c32ed024` (with `playout/2.5.1-air`), a clean build: **647 of 647** in one run (the 532,
+`damaged.py` and `leak.py`). With the real Aether: 30 rows of real files, whole, trimmed and as sub-clips, 190 of 190
+checks, no frame lost in 180 s. The build before the F1 package
 passed 40 of the first 52 checks of `damaged.py`. 500 clips cleared while they open: 2078 handles before, 2066 after; before, about 55 stayed
 for each clip. Memory grows by 200 to 300 MB in the first 500 and then stays: 3000 cycles.
 With every core busy, 20 such clips a second pile up on any build, because closing one takes longer than that. When it
 stops, this build is back to 118 threads in 7 s; the old one needed 100 s and kept 94,000 handles.
 
+The same day, branch `playout/2.5.1-start`: **687 of 687** in one run (the 647, `cg_stuck.py`, `restart.py` and the HTML pages
+of `leak.py`). The build before passes 5 of the 13 checks of `restart.py`, and stops answering in `cg_stuck.py`.
+
 A recording can begin with an old picture: a channel without a consumer keeps its last one (stock behaviour).
+
+`harness.py` counts from the `onair` event of the first take. When that event comes one tick late (§10), all that follows
+in the recording is off by one and several checks fail together. On a busy PC: 2 of 16 runs on 2026-12-25.
 
 `stdin_exit.py` on the laptop:
 
@@ -810,6 +857,8 @@ Notes:
   whether the clip is ready before the tick and the clip can become ready in between. Seen in 1 of about 200 takes of a
   file that was not open yet; the pictures and the length are right. Never at a cut from the queue. As before the fork's
   F1 changes.
+- **After a whole lost sound packet (40 ms, MXF with PCM) the sound comes up to 10 ms early**, and is brought back
+  slowly: 2 ms in every 200. As on the build before.
 - **CG on-air commands are not frame-exact**: one frame after the cut with the template loaded (§3.4).
 - **`SWAP`** moves layers without events. A swapped layer keeps its fallback setting, the index does not.
 - **Tags must be unique per layer** for exact results (§3.1).
@@ -837,7 +886,7 @@ Notes:
 | `src/modules/ffmpeg/producer/ffmpeg_producer.cpp` | The §7 fix. |
 | `src/shell/main.cpp`, `platform_specific.h`, `windows_specific.cpp`, `linux_specific.cpp` | Console input: stop without a console, no `pause` after `EXIT` without a console (§6). |
 | `src/core/producer/late_producer.h`, `late_producer.cpp` | New: a queued file that is opened when its turn comes near, on a worker thread. |
-| `src/core/producer/fault/` | New: `[FAULT] THROW`, registered in `src/shell/server.cpp` only with `<fault-injection>` (§4.6). |
+| `src/core/producer/fault/` | New: `[FAULT] THROW`, registered in `src/shell/server.cpp` only with `<fault-injection>` (§4.7). |
 | `src/core/producer/frame_producer.h` and the wrappers (registry proxy, transition, sting, separated) | `has_failed()`, `open()`, `is_open()`. |
 | `src/modules/ffmpeg/producer/av_producer.cpp` | Starts with four pictures ready, not one (§6); `has_failed()`; goes on after a damaged packet (§6). |
 | `src/modules/html/producer/html_producer.cpp` | One queue for the commands of a template (§6). |
@@ -873,6 +922,9 @@ Branch `playout/2.5.1-html`: two `fix(html)` commits, commands sent while a temp
 
 Branch `playout/2.5.1-air`: `fix(common)`, a logged error leaves no handles behind (`leak.py`); `fix(ffmpeg)`, a clip
 goes on after a damaged packet (`damaged.py`).
+
+Branch `playout/2.5.1-start`: `fix(html)`, a CEF that stands still (`cg_stuck.py`) and a start while the server before
+it still ends (`restart.py`); `HTML INFO`.
 
 CasparCG is GPL-3. If the fork is given to anyone outside the organisation, its source must be
 offered too. PlayOut talks to it over the network and is not affected.

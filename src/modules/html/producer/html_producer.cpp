@@ -151,6 +151,7 @@ class html_client
     std::int_least64_t last_frame_time_;
 
     CefRefPtr<CefBrowser> browser_;
+    bool                  close_when_created_ = false; // like browser_, only for the CEF thread
 
 #ifdef WIN32
     std::shared_ptr<accelerator::d3d::d3d_device> const d3d_device_;
@@ -201,15 +202,26 @@ class html_client
         });
     }
 
-    void close()
+    void close() noexcept
     {
         closing_ = true;
 
-        html::invoke([=] {
-            if (browser_ != nullptr) {
-                browser_->GetHost()->CloseBrowser(true);
-            }
-        });
+        // Not waited for: a layer is cleared on the thread of the channel, and that must not stop with CEF.
+        try {
+            html::begin_invoke([self = CefRefPtr<html_client>(this)] { self->close_browser(); });
+        } catch (...) { // called by destructors
+            CASPAR_LOG_CURRENT_EXCEPTION();
+        }
+    }
+
+    void close_browser()
+    {
+        CASPAR_ASSERT(CefCurrentlyOn(TID_UI));
+
+        if (browser_ != nullptr)
+            browser_->GetHost()->CloseBrowser(true);
+        else
+            close_when_created_ = true;
     }
 
     bool try_pop(const core::video_field field)
@@ -463,6 +475,9 @@ class html_client
         CASPAR_ASSERT(CefCurrentlyOn(TID_UI));
 
         browser_ = std::move(browser);
+        // Not at once: CEF is still creating it, and closing it from here stops the CEF thread for good.
+        if (close_when_created_)
+            CefPostTask(TID_UI, base::BindOnce(&html_client::close_browser, CefRefPtr<html_client>(this)));
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override
@@ -667,10 +682,27 @@ class html_producer : public core::frame_producer
         : format_desc_(format_desc)
         , url_(url)
     {
-        html::invoke([&] {
+        // PlayOut fork: the commands of a channel run one after the other, so waiting for ever here would hold up
+        // PLAY and QUEUE too. The page is given up when CEF does not even begin to open it.
+        struct opening
+        {
+            std::mutex             mutex;
+            CefRefPtr<html_client> client;
+            bool                   given_up = false;
+        };
+        auto state = std::make_shared<opening>();
+
+        auto opened = html::begin_invoke([state, frame_factory, graph = graph_, format_desc, url] {
             auto gpu = is_gpu_shared_texture_enabled();
 
-            client_ = new html_client(frame_factory, graph_, format_desc, gpu.first, gpu.second, url_);
+            CefRefPtr<html_client> client =
+                new html_client(frame_factory, graph, format_desc, gpu.first, gpu.second, url);
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (state->given_up)
+                    return;
+                state->client = client;
+            }
 
             CefWindowInfo window_info;
             window_info.bounds.width                 = format_desc.square_width;
@@ -682,8 +714,19 @@ class html_producer : public core::frame_producer
             browser_settings.webgl = gpu.first ? cef_state_t::STATE_ENABLED : cef_state_t::STATE_DISABLED;
             double fps             = format_desc.fps;
             browser_settings.windowless_frame_rate = int(ceil(fps));
-            CefBrowserHost::CreateBrowser(window_info, client_.get(), url, browser_settings, nullptr, nullptr);
+            CefBrowserHost::CreateBrowser(window_info, client.get(), url, browser_settings, nullptr, nullptr);
         });
+
+        const auto answered = html::wait_for(opened);
+
+        std::lock_guard<std::mutex> lock(state->mutex);
+        client_ = state->client;
+        if (!answered) {
+            state->given_up = true;
+            if (client_ != nullptr)
+                client_->close();
+            CASPAR_THROW_EXCEPTION(caspar_exception() << msg_info(L"CEF does not answer, not opened: " + url));
+        }
     }
 
     ~html_producer() override
