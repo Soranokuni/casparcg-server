@@ -179,9 +179,10 @@ struct layer::impl
             return;
 
         while (foreground_->has_failed()) {
-            if (foreground_ != fallback_.producer) { // that one is reported in prepare()
-                report_failed(foreground_, foreground_info_);
+            if (foreground_ == fallback_.producer) {
+                foreground_info_.failed = true; // reported in prepare()
             }
+            report_failed(foreground_, foreground_info_);
             if (!skip_failed())
                 return; // tried again on the next tick
         }

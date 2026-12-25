@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,6 +63,33 @@ def early_call(amcp):
     amcp.cmd("CLEAR 1-10")
 
 
+def bad_call(amcp):
+    """A wrong CALL on an item that is not open yet must not hold up the channel."""
+    slowest = 0.0
+    amcp.cmd("PLAY 1-10 clipa TAG c0")
+    for n in range(1, 9):
+        amcp.cmd(f"QUEUE 1-10 clipb TAG c{n}")
+    other = Amcp()
+    done = threading.Event()
+
+    def poll():
+        nonlocal slowest
+        while not done.is_set():
+            start = time.perf_counter()
+            other.cmd("QUEUE 1-20 INFO")  # answered on the stage thread
+            slowest = max(slowest, time.perf_counter() - start)
+
+    thread = threading.Thread(target=poll)
+    thread.start()
+    time.sleep(0.2)
+    amcp.sock.sendall(("BEGIN\r\n" + "PLAY 1-10\r\n" * 8 + "CALL 1-10 FOO\r\nCOMMIT\r\n").encode())
+    time.sleep(1.5)
+    done.set()
+    thread.join()
+    check("a wrong CALL on a clip that is not open yet does not stop the channel", slowest < 0.1, f"{slowest * 1000:.0f} ms")
+    Amcp().cmd("CLEAR 1-10")
+
+
 def main():
     osc = OscWatch()
     osc.start()
@@ -115,6 +143,7 @@ def main():
 
     keyed_and_fault(amcp, osc)
     early_call(amcp)
+    bad_call(amcp)
 
     failed = [r for r in harness.RESULTS if not r[1]]
     print(f"\n{len(harness.RESULTS) - len(failed)}/{len(harness.RESULTS)} checks passed")

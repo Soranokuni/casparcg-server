@@ -98,17 +98,23 @@ class late_producer final : public frame_producer
                 CASPAR_LOG(warning) << L"[queue] " << path << L" could not be opened at its turn.";
             }
 
-            std::lock_guard<std::mutex> lock(state->mutex);
+            // The calls run without the lock: the stage thread asks is_open() on every tick.
+            std::unique_lock<std::mutex> lock(state->mutex);
+            while (!state->closed && !state->calls.empty()) {
+                const auto calls = std::move(state->calls);
+                state->calls.clear();
+                lock.unlock();
+                for (const auto& params : calls) {
+                    try {
+                        producer->call(params);
+                    } catch (...) {
+                        CASPAR_LOG_CURRENT_EXCEPTION();
+                    }
+                }
+                lock.lock();
+            }
             if (state->closed)
                 return;
-            for (const auto& params : state->calls) {
-                try {
-                    producer->call(params);
-                } catch (...) {
-                    CASPAR_LOG_CURRENT_EXCEPTION();
-                }
-            }
-            state->calls.clear();
             state->failed   = producer == frame_producer::empty();
             state->opened   = !state->failed;
             state->producer = std::move(producer);
