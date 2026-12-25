@@ -23,6 +23,7 @@ set(SOURCES
 		producer/transition/transition_producer.cpp
 		producer/transition/sting_producer.cpp
 		producer/route/route_producer.cpp
+		producer/fault/fault_producer.cpp
 
 		producer/cg_proxy.cpp
 		producer/frame_producer.cpp
@@ -64,6 +65,7 @@ set(HEADERS
 		producer/transition/transition_producer.h
 		producer/transition/sting_producer.h
 		producer/route/route_producer.h
+		producer/fault/fault_producer.h
 
 		producer/cg_proxy.h
 		producer/frame_producer.h

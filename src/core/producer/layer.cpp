@@ -525,10 +525,15 @@ struct layer::impl
             CASPAR_LOG_CURRENT_EXCEPTION();
 
             // PlayOut fork: hand over to the AUTO background or the fallback instead of going black.
+            const auto failed = foreground_;
             if (fail_over("error")) {
                 try {
                     auto frame = foreground_->receive(field, nb_samples);
-                    return frame ? frame : foreground_->last_frame(field);
+                    if (!frame) {
+                        frame = foreground_->last_frame(field);
+                    }
+                    // A clip never starts on a second field: the last good picture fills it.
+                    return frame ? frame : failed->last_frame(field);
                 } catch (...) {
                     CASPAR_LOG_CURRENT_EXCEPTION();
                 }
