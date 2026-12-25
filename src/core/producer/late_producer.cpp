@@ -87,6 +87,19 @@ class late_producer final : public frame_producer
             return;
         started_ = true;
 
+        // This runs in the tick, for an item that only waits: whatever goes wrong here stays with that item.
+        try {
+            open_on_worker();
+        } catch (...) {
+            // No stack trace: that takes too long for a tick.
+            CASPAR_LOG(error) << L"[queue] " << path_ << L" could not be opened: no thread for it.";
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            state_->failed = true;
+        }
+    }
+
+    void open_on_worker()
+    {
         std::thread([state = state_, factory = std::move(factory_), path = path_] {
             auto producer = frame_producer::empty();
             try {
