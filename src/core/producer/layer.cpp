@@ -74,6 +74,7 @@ struct layer::impl
     item_info                                  background_info_;
     std::deque<queued_item>                    queue_;
     fallback_config                            fallback_;
+    item_info                                  fallback_info_; // of FALLBACK <clip>, for "stalled (failed)"
     bool                                       fallback_active_ = false;
     bool                                       filler_stalled_  = false; // "stalled (fallback)" was reported
     bool                                       ended_reported_  = false;
@@ -178,7 +179,9 @@ struct layer::impl
             return;
 
         while (foreground_->has_failed()) {
-            report_failed(foreground_, foreground_info_);
+            if (foreground_ != fallback_.producer) { // that one is reported in prepare()
+                report_failed(foreground_, foreground_info_);
+            }
             if (!skip_failed())
                 return; // tried again on the next tick
         }
@@ -311,6 +314,12 @@ struct layer::impl
         stall_count_     = 0;
     }
 
+    // FALLBACK <clip> is set and can show a picture.
+    bool has_usable_clip() const
+    {
+        return fallback_.producer != frame_producer::empty() && !fallback_.producer->has_failed();
+    }
+
     // Puts the fallback on air. With a filler list it also moves on to the next filler; with a single
     // clip it does nothing while that clip is on air.
     bool activate_fallback(const char* reason)
@@ -319,7 +328,7 @@ struct layer::impl
             return next_filler(reason);
         }
 
-        if (fallback_.producer == frame_producer::empty())
+        if (!has_usable_clip())
             return false;
 
         if (!fallback_active_ || foreground_ != fallback_.producer) {
@@ -342,7 +351,7 @@ struct layer::impl
             if (!fallback_.list->exhausted()) {
                 return false;
             }
-            const bool has_slate = fallback_.producer != frame_producer::empty();
+            const bool has_slate = has_usable_clip();
             if (!filler_stalled_) {
                 filler_stalled_ = true;
                 CASPAR_LOG(warning) << L"[layer] No filler could be opened. "
@@ -399,6 +408,7 @@ struct layer::impl
             }
 
             open_waiting();
+            report_failed(fallback_.producer, fallback_info_);
             report_failed(background_, background_info_);
             for (auto& item : queue_) {
                 report_failed(item.producer, item.info);
@@ -534,10 +544,20 @@ struct layer::impl
                     if (!frame) {
                         frame = foreground_->last_frame(field);
                     }
-                    // A clip never starts on a second field: the last good picture fills it.
-                    return frame ? frame : failed->last_frame(field);
+                    if (frame) {
+                        return frame;
+                    }
                 } catch (...) {
                     CASPAR_LOG_CURRENT_EXCEPTION();
+                    stop("error");
+                    return draw_frame{};
+                }
+                // Nothing to show yet, for example because a clip never starts on a second field: the last
+                // good picture fills the gap.
+                try {
+                    return failed->last_frame(field);
+                } catch (...) {
+                    return draw_frame{};
                 }
             }
 
@@ -752,6 +772,9 @@ layer::attach_result layer::attach_actions(const std::wstring& tag, const std::s
 }
 void layer::set_fallback(const fallback_config& config)
 {
+    if (impl_->fallback_.producer != config.producer) {
+        impl_->fallback_info_ = item_info{config.tag, nullptr};
+    }
     impl_->fallback_       = config;
     impl_->filler_stalled_ = false;
     if (config.list) {

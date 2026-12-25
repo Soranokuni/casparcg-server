@@ -141,14 +141,36 @@ def dead_takes(amcp):
     check("an AUTO item queued later still goes on air", log.wait("onair", "z2", 2) is not None)
     amcp.cmd(f"CLEAR {LAYER}")
 
-    expect(amcp, f"FALLBACK {LAYER} dead_silent TAG bad", 202, "a dead fallback clip")
     log = Log(amcp)
+    expect(amcp, f"FALLBACK {LAYER} dead_silent TAG bad", 202, "a dead fallback clip")
     amcp.cmd(f"PLAY {LAYER} clipa LENGTH 20 TAG w")
     check("a dead fallback is reported, not aired", log.wait("stalled", "bad", 3, "failed") is not None)
     time.sleep(0.3)
     check("a dead fallback: one event", log.of("bad") == [("stalled", "failed")], str(log.of("bad")))
     amcp.cmd(f"FALLBACK {LAYER} CLEAR")
     amcp.cmd(f"CLEAR {LAYER}")
+
+
+def dead_take_and_fallback(amcp):
+    """The good clip on air keeps running: it must not freeze behind two dead ones."""
+    rec = os.path.join(HERE, "rec_failed2.mkv").replace("\\", "/")
+    expect(amcp, f'ADD 1-700 FILE "{rec}" -codec:v ffv1 -codec:a pcm_s16le', 202, "record channel 1")
+    time.sleep(0.6)
+    amcp.cmd(f"FALLBACK {LAYER} dead_silent TAG bad")
+    amcp.cmd(f"PLAY {LAYER} clipa TAG good")
+    log = Log(amcp)
+    time.sleep(0.5)
+    amcp.cmd(f"PLAY {LAYER} dead_silent TAG z3")
+    check("a dead take, a dead fallback: reported", log.wait("stalled", "z3", 2, "failed") is not None)
+    time.sleep(1.0)
+    amcp.cmd(f"CLEAR {LAYER}")
+    amcp.cmd(f"FALLBACK {LAYER} CLEAR")
+    amcp.cmd("REMOVE 1-700")
+    time.sleep(0.5)
+    rows = timeline(rec, 50)
+    k = first_index(rows, "a", 0) or 0
+    seen = [r["n"] for r in rows[k:] if r["clip"] == "a"]
+    check("the clip on air keeps running", len(set(seen)) == len(seen) > 60, f"{len(set(seen))} of {len(seen)} frames differ")
 
 
 def dead_in_queue(amcp):
@@ -225,6 +247,7 @@ def main():
     amcp = Amcp()
 
     dead_takes(amcp)
+    dead_take_and_fallback(amcp)
     dead_in_queue(amcp)
     slow_files(amcp)
     sound_only(amcp)
