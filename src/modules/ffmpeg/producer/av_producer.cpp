@@ -1012,7 +1012,8 @@ struct AVProducer::Impl
             if (frame_flush_ || !frame_) {
                 boost::lock_guard<boost::mutex> lock(buffer_mutex_);
 
-                if (!buffer_.empty()) {
+                // After a LOOP or a seek the clip goes on with what there is, as before.
+                if (!buffer_.empty() && (frame_ || can_start())) {
                     frame_          = buffer_[0].frame;
                     frame_time_     = buffer_[0].pts;
                     frame_duration_ = buffer_[0].duration;
@@ -1024,10 +1025,19 @@ struct AVProducer::Impl
         return core::draw_frame::still(frame_);
     }
 
+    // PlayOut fork: a clip starts with 4 buffered frames, or with all the frames there are. is_ready()
+    // and prev_frame() used to accept a single one: the clip then went on air, ran dry at once and
+    // showed its first frame for one tick too many. Needs buffer_mutex_.
+    bool can_start() const
+    {
+        return !buffer_.empty() &&
+               (!frame_flush_ || buffer_eof_ || static_cast<int>(buffer_.size()) >= std::min(4, buffer_capacity_));
+    }
+
     bool is_ready()
     {
         boost::lock_guard<boost::mutex> lock(buffer_mutex_);
-        return !buffer_.empty() || frame_;
+        return can_start() || frame_;
     }
 
     core::draw_frame next_frame(const core::video_field field)
@@ -1036,7 +1046,7 @@ struct AVProducer::Impl
 
         boost::lock_guard<boost::mutex> lock(buffer_mutex_);
 
-        if (buffer_.empty() || (frame_flush_ && buffer_.size() < 4)) {
+        if (!can_start()) {
             auto start    = start_.load();
             auto duration = duration_.load();
 
