@@ -125,7 +125,7 @@ class Decoder
 
   public:
     std::shared_ptr<AVCodecContext> ctx;
-    std::atomic<bool>               fed     = {false}; // PlayOut fork: a packet of the file was handed over
+    std::atomic<bool>               fed     = {false}; // PlayOut fork: a key frame of the file was handed over
     std::atomic<bool>               decoded = {false}; // PlayOut fork: a frame came out
 
     Decoder() = default;
@@ -295,7 +295,7 @@ class Decoder
 
     void push(std::shared_ptr<AVPacket> packet)
     {
-        if (packet) {
+        if (packet && (packet->flags & AV_PKT_FLAG_KEY)) {
             fed = true;
         }
         if (eof) {
@@ -1186,8 +1186,9 @@ struct AVProducer::Impl
     }
 
   private:
-    // PlayOut fork: false when the decoder of a video stream got packets and gave no picture. A trim that
-    // begins after the last picture, where only sound is left, is not such a case.
+    // PlayOut fork: false when the decoder of a video stream got a key frame and gave no picture. A trim that
+    // begins after the last picture, where only sound is left, is not such a case. (In a .ts file it can begin
+    // behind the last key frame: then the decoder gets packets that nothing can be made of.)
     bool can_decode_video()
     {
         return std::none_of(decoders_.begin(), decoders_.end(), [](auto& p) {

@@ -248,7 +248,11 @@ def not_failed(amcp):
         info = subprocess.run([os.path.join(os.path.dirname(FFMPEG), "ffprobe"), "-v", "error", "-show_entries",
                                "stream=codec_type,duration", "-of", "csv=p=0", path], capture_output=True, text=True)
         print("NOTE tail.mov:", info.stdout.split())
-    cases = [("a trim that begins where only sound is left", "tail SEEK 70 LENGTH 20"),
+    ffmpeg("-f", "lavfi", "-i", "sine=440:r=48000:d=2", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=50:d=1", "-map", "1:v",
+           "-map", "0:a", "-c:v", "libx264", "-g", "250", "-c:a", "mp2", os.path.join(MEDIA, "tailts.ts"))
+    cases = [("a .ts trim behind the only key frame", "tailts SEEK 45 LENGTH 20"),
+             ("a .ts trim where only sound is left", "tailts SEEK 70 LENGTH 20"),
+             ("a trim that begins where only sound is left", "tail SEEK 70 LENGTH 20"),
              ("a trim over the end of the pictures", "tail SEEK 40 LENGTH 50"),
              ("SEEK to the last picture", "short3 SEEK 2"),
              ("LENGTH 1", "clipa LENGTH 1"), ("LENGTH 2", "clipa LENGTH 2"), ("LENGTH 3", "clipa LENGTH 3")]
