@@ -24,18 +24,12 @@
 #include "utf.h"
 
 #include "log.h"
+#include "stack_trace.h"
 
 #include <exception>
 
 #include <boost/exception/all.hpp>
 #include <boost/throw_exception.hpp>
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <boost/stacktrace.hpp>
 
 namespace caspar {
 
@@ -45,7 +39,7 @@ using msg_info_t        = boost::error_info<struct tag_msg_info, std::string>;
 using error_info_t      = boost::error_info<struct tag_error_info, std::string>;
 using source_info_t     = boost::error_info<struct tag_source_info, std::string>;
 using file_name_info_t  = boost::error_info<struct tag_file_name_info, std::string>;
-using stacktrace_info_t = boost::error_info<struct tag_stacktrace_info, boost::stacktrace::stacktrace>;
+using stacktrace_info_t = boost::error_info<struct tag_stacktrace_info, stack_trace>;
 
 template <typename T>
 arg_name_info_t arg_name_info(const T& str)
@@ -78,7 +72,7 @@ file_name_info_t file_name_info(const T& str)
     return file_name_info_t(u8(str));
 }
 
-inline stacktrace_info_t stacktrace_info() { return stacktrace_info_t(boost::stacktrace::stacktrace()); }
+inline stacktrace_info_t stacktrace_info() { return stacktrace_info_t(stack_trace{}); }
 
 using line_info        = boost::error_info<struct tag_line_info, size_t>;
 using nested_exception = boost::error_info<struct tag_nested_exception_, std::exception_ptr>;

@@ -20,6 +20,7 @@ if (MSVC)
 			os/windows/filesystem.cpp
 			os/windows/prec_timer.cpp
 			os/windows/process.cpp
+			os/windows/stack_trace.cpp
 			os/windows/thread.cpp
 			os/windows/windows.h
 	)
@@ -27,6 +28,7 @@ else ()
 	list(APPEND SOURCES
 			os/linux/filesystem.cpp
 			os/linux/prec_timer.cpp
+			os/linux/stack_trace.cpp
 			os/linux/thread.cpp
 	)
 endif ()
@@ -55,6 +57,7 @@ set(HEADERS
 		prec_timer.h
 		ptree.h
 		scope_exit.h
+		stack_trace.h
 		stdafx.h
 		timer.h
 		timespan.h

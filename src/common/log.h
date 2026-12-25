@@ -21,19 +21,13 @@
 
 #pragma once
 
+#include "stack_trace.h"
 #include "utf.h"
 
 #include <boost/log/sources/global_logger_storage.hpp>
 #include <boost/log/sources/severity_feature.hpp>
 #include <boost/log/sources/severity_logger.hpp>
 #include <boost/log/trivial.hpp>
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <boost/stacktrace.hpp>
 
 #include <atomic>
 #include <string>
@@ -74,14 +68,7 @@ bool          set_log_level(const std::wstring& lvl);
 std::wstring& get_log_level();
 void          set_log_column_alignment(bool align_columns);
 
-inline std::wstring get_stack_trace()
-{
-    auto bt = boost::stacktrace::stacktrace();
-    if (bt) {
-        return caspar::u16(boost::stacktrace::detail::to_string(&bt.as_vector()[0], bt.size()));
-    }
-    return L"";
-}
+inline std::wstring get_stack_trace() { return caspar::u16(to_string(stack_trace{})); }
 
 #define CASPAR_LOG_CURRENT_EXCEPTION()                                                                                 \
     try {                                                                                                              \

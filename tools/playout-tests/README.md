@@ -11,7 +11,8 @@ powershell -File tools\playout-tests\run_all.ps1 [-ExeDir build\shell\Release] [
 advisory template, starts the server hidden on AMCP port 5260 / OSC port 6260, runs `harness.py`,
 `first_frame.py` (every take and cut frame by frame), `extra.py`, `regress.py`, `fillers.py` (absolute fallback, F2,
 `FALLBACK LIST`), `failed.py` (files without a picture, slow files), `fault.py` (error failover, with a producer that
-throws on purpose), `depth.py` (a queue of 12), `cg_escape.py` (template data and the advisory picture), `cg_load.py` (commands while a page loads) and
+throws on purpose), `depth.py` (a queue of 12), `cg_escape.py` (template data and the advisory picture), `cg_load.py` (commands while a page loads),
+`damaged.py` (damaged data in a file), `leak.py` (what cleared clips and logged errors leave behind) and
 `audio_streams.py`, and stops the server. `-Label` keeps the results in `captures\<name>`; compare
 two builds with `python -I cg_escape.py --compare <a> <b>`. Each script writes a `.log` next to it.
 

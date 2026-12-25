@@ -123,6 +123,21 @@ class Decoder
 
     boost::thread thread;
 
+    // PlayOut fork: errors in a row, on the decoder thread.
+    static const int MAX_ERRORS = 50;
+    int              errors     = 0;
+
+    // PlayOut fork: a damaged packet costs its own picture, not the rest of the clip. False: give up, as for any
+    // other error. So many errors in a row are not a damaged packet but a file that cannot be decoded.
+    bool skip_error(int ret)
+    {
+        if (ret != AVERROR_INVALIDDATA || ++errors > MAX_ERRORS)
+            return false;
+        if (errors == 1)
+            CASPAR_LOG(warning) << "[ffmpeg] " << avcodec_get_name(ctx->codec_id) << ": damaged data skipped.";
+        return true;
+    }
+
   public:
     std::shared_ptr<AVCodecContext> ctx;
     std::atomic<bool>               fed     = {false}; // PlayOut fork: a key frame of the file was handed over
@@ -189,7 +204,9 @@ class Decoder
                             packet = std::move(input.front());
                             input.pop();
                         }
-                        FF(avcodec_send_packet(ctx.get(), packet.get()));
+                        ret = avcodec_send_packet(ctx.get(), packet.get());
+                        if (!skip_error(ret))
+                            FF_RET(ret, "avcodec_send_packet");
                     } else if (ret == AVERROR_EOF) {
                         avcodec_flush_buffers(ctx.get());
                         av_frame->pts = next_pts;
@@ -201,9 +218,10 @@ class Decoder
                             output_cond.wait(lock, [&]() { return output.size() < output_capacity; });
                             output.push(std::move(av_frame));
                         }
-                    } else {
+                    } else if (!skip_error(ret)) {
                         FF_RET(ret, "avcodec_receive_frame");
                         decoded = true;
+                        errors  = 0;
 
                         // TODO: Maybe Fixed in:
                         // https://github.com/FFmpeg/FFmpeg/commit/33203a08e0a26598cb103508327a1dc184b27bc6
