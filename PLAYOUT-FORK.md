@@ -517,6 +517,16 @@ dropped packet delays an event; it never loses it. A client should:
   of the page. A page with an iframe now gets them when the page itself has loaded, or 5 s after the iframe if
   it has not finished by then; a page whose script takes longer than that can still lose commands, as in stock
   (`cg_load.py`). As in stock, nothing is held back after `RELOAD`.
+- **A damaged packet costs its own pictures, not the rest of the clip.** Stock ended the decoder at the first error
+  that ffmpeg returned for a packet: the picture (or the sound) stopped until the end of the clip, while ffmpeg
+  itself goes on with the next packet. Now the packet is skipped, with one warning in the log for each run of them.
+  The last good picture holds until the next one can be decoded: one picture in an intra codec, up to the next key
+  frame in H.264 and HEVC. The clip keeps its length and its sound stays in place (`damaged.py`). After 50 errors in
+  a row the decoder gives up, as before: such a file cannot be decoded.
+- **A logged error leaves no handles behind.** The text of a stack trace came from Boost, which attaches a debugger
+  to the process for each one and never lets go: one Windows handle per thread of the server for every logged error,
+  about 150 for a file that does not open, and a quarter of a second of work. Now it comes from `dbghelp`. The lines
+  look the same, with the offset in the module added (`leak.py`).
 - **New log lines** at info level: `[event] …`, and warnings for stalls and failovers.
 - **ffmpeg `frame_number()`** never wraps before the first frame (§7).
 - **Console input on Windows.** When stdin is not a console (a closed pipe, a file, no handle) and a
@@ -720,6 +730,8 @@ frame, which graphics.
 | `cg_escape.py` | 22 | `CG ADD`, `CG UPDATE` and `ONAIR … CG ADD` with PlayOut's own escaping: a probe template must receive the JSON byte for byte (Greek, quotes, `\`, line breaks, U+2028, an SVG). Then the real `advisory.html` is drawn on a 1080i50 channel and saved as PNG. `cg_escape.py --compare <a> <b>` compares the pictures of two builds. |
 | `cg_load.py` | 9 | `CALL`s sent while a page loads: a page with a quick iframe and a slow script, and 60 pages with 60 commands each. All arrive, in order. A page with a picture that never arrives gets them too. |
 | `cg_blank.py` | 2 | Not part of `run_all.ps1`. Eight moving pages for some seconds: is a picture ever missing (§10)? |
+| `damaged.py` | 52 | Clips of 200 pictures in ProRes, H.264, HEVC and MPEG-2 with some packets zeroed, picture or sound: only the damaged pictures are lost, the clicks in the sound are in their places, the next item starts on time. |
+| `leak.py` | 6 | Handles, threads and memory of the server after 200 clips cleared while they open and 20 files that do not open. `leak.py 2000` for a longer look. |
 | `audio_streams.py` | 15 | One tone per source channel: stereo, mono, 8 mono tracks, 4 channels without a layout, and audio tracks before the video. Prints which tone reaches which output channel. |
 | `stdin_cpu.ps1` | — | Idle CPU with stdin at end-of-file against a console stdin. |
 | `stdin_exit.py` | — | Starts the server as PlayOut does (no window, piped stdin): idle CPU with the pipe open, graceful `EXIT`, idle CPU after the pipe closes. Run it on the fork and on stock. |
@@ -748,6 +760,9 @@ give the same result, advisory pictures and audio table on `6dee72e0`. What chan
 | Memory of 8 waiting items (MXF; mp4) | 2397; 1764 MB | 957; 674 MB |
 
 2026-12-25, branch `playout/2.5.1-html`, on `2ae21da5`: **532 of 532** (the 523 and `cg_load.py`).
+The same day, branch `playout/2.5.1-air`: **590 of 590** (the 532, `damaged.py` and `leak.py`). The build before the F1 package
+passes 40 of the 52 of `damaged.py`. 500 clips cleared while they open: 2078 handles before, 2066 after; before, about 55 stayed
+for each clip. Memory grows by 200 to 300 MB in the first 500 and then stays: 2000 cycles.
 
 A recording can begin with an old picture: a channel without a consumer keeps its last one (stock behaviour).
 
@@ -773,13 +788,8 @@ Notes:
   (a take of a live input may stay `starting` until a signal comes).
 - **The events of an error failover are stamped one frame late.** The failover happens during the draw,
   and events are stamped before it. The picture has no gap (`fault.py`).
-- **A read error in the middle of a clip can stop its picture for good.** The decoder thread ends at the
-  first error that ffmpeg returns for a packet (stock behaviour). `STALL` then moves on to the next item.
 - **`LOOP` opens the file again at each turn.** On a loaded PC the last picture can hold for some ticks
   there (seen on the old build and on F1, never on an idle PC).
-- **A clip that is closed while it is still opening leaves about 325 Windows handles behind**, in stock
-  code too (measured on `6dee72e0`: 24 clips queued and cleared at once, 7800 handles). A clip that had a
-  second to open leaves none. It costs no memory, but a client should not queue and clear in quick turns.
 - **Pictures of HTML pages can go missing on the laptop, with a `<screen>` consumer and a loaded graphics card.**
   `cg_blank.py 90` with eight moving pages, two WebGL pages in Chrome as the load, a fresh server each time: with a
   plain screen consumer 13 of 22 runs lost pictures, 12 to 677 of about 35,800; without one 0 of 11; with
@@ -817,8 +827,9 @@ Notes:
 | `src/core/producer/late_producer.h`, `late_producer.cpp` | New: a queued file that is opened when its turn comes near, on a worker thread. |
 | `src/core/producer/fault/` | New: `[FAULT] THROW`, registered in `src/shell/server.cpp` only with `<fault-injection>` (§4.6). |
 | `src/core/producer/frame_producer.h` and the wrappers (registry proxy, transition, sting, separated) | `has_failed()`, `open()`, `is_open()`. |
-| `src/modules/ffmpeg/producer/av_producer.cpp` | Starts with four pictures ready, not one (§6); `has_failed()`. |
+| `src/modules/ffmpeg/producer/av_producer.cpp` | Starts with four pictures ready, not one (§6); `has_failed()`; goes on after a damaged packet (§6). |
 | `src/modules/html/producer/html_producer.cpp` | One queue for the commands of a template (§6). |
+| `src/common/stack_trace.h`, `os/windows/stack_trace.cpp`, `os/linux/stack_trace.cpp` | New: the text of a stack trace without Boost's debugger (§6). |
 | `src/core/CMakeLists.txt` | Lists the new files. |
 | `tools/playout-tests/` | The live test kit. |
 
@@ -847,6 +858,9 @@ Package F1 (branch `playout/2.5.1-f1`), each with a test that fails on the build
    build that throws there).
 
 Branch `playout/2.5.1-html`: two `fix(html)` commits, commands sent while a template loads (`cg_load.py`).
+
+Branch `playout/2.5.1-air`: `fix(common)`, a logged error leaves no handles behind (`leak.py`); `fix(ffmpeg)`, a clip
+goes on after a damaged packet (`damaged.py`).
 
 CasparCG is GPL-3. If the fork is given to anyone outside the organisation, its source must be
 offered too. PlayOut talks to it over the network and is not affected.
