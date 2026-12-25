@@ -730,7 +730,7 @@ frame, which graphics.
 | `cg_escape.py` | 22 | `CG ADD`, `CG UPDATE` and `ONAIR … CG ADD` with PlayOut's own escaping: a probe template must receive the JSON byte for byte (Greek, quotes, `\`, line breaks, U+2028, an SVG). Then the real `advisory.html` is drawn on a 1080i50 channel and saved as PNG. `cg_escape.py --compare <a> <b>` compares the pictures of two builds. |
 | `cg_load.py` | 9 | `CALL`s sent while a page loads: a page with a quick iframe and a slow script, and 60 pages with 60 commands each. All arrive, in order. A page with a picture that never arrives gets them too. |
 | `cg_blank.py` | 2 | Not part of `run_all.ps1`. Eight moving pages for some seconds: is a picture ever missing (§10)? |
-| `damaged.py` | 52 | Clips of 200 pictures in ProRes, H.264, HEVC and MPEG-2 with some packets zeroed, picture or sound: only the damaged pictures are lost, the clicks in the sound are in their places, the next item starts on time. |
+| `damaged.py` | 61 | Clips of 200 pictures in ProRes, H.264, HEVC and MPEG-2 with some packets zeroed, picture or sound: only the damaged pictures are lost, the clicks in the sound are in their places, the next item starts on time. |
 | `leak.py` | 6 | Handles, threads and memory of the server after 200 clips cleared while they open and 20 files that do not open. `leak.py 2000` for a longer look. |
 | `audio_streams.py` | 15 | One tone per source channel: stereo, mono, 8 mono tracks, 4 channels without a layout, and audio tracks before the video. Prints which tone reaches which output channel. |
 | `stdin_cpu.ps1` | — | Idle CPU with stdin at end-of-file against a console stdin. |
@@ -760,9 +760,11 @@ give the same result, advisory pictures and audio table on `6dee72e0`. What chan
 | Memory of 8 waiting items (MXF; mp4) | 2397; 1764 MB | 957; 674 MB |
 
 2026-12-25, branch `playout/2.5.1-html`, on `2ae21da5`: **532 of 532** (the 523 and `cg_load.py`).
-The same day, branch `playout/2.5.1-air`: **590 of 590** (the 532, `damaged.py` and `leak.py`). The build before the F1 package
-passes 40 of the 52 of `damaged.py`. 500 clips cleared while they open: 2078 handles before, 2066 after; before, about 55 stayed
-for each clip. Memory grows by 200 to 300 MB in the first 500 and then stays: 2000 cycles.
+The same day, branch `playout/2.5.1-air`: **599 of 599** (the 532, `damaged.py` and `leak.py`). The build before the F1 package
+passed 40 of the first 52 checks of `damaged.py`. 500 clips cleared while they open: 2078 handles before, 2066 after; before, about 55 stayed
+for each clip. Memory grows by 200 to 300 MB in the first 500 and then stays: 3000 cycles.
+With every core busy, 20 such clips a second pile up on any build, because closing one takes longer than that. When it
+stops, this build is back to 118 threads in 7 s; the old one needed 100 s and kept 94,000 handles.
 
 A recording can begin with an old picture: a channel without a consumer keeps its last one (stock behaviour).
 

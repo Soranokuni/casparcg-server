@@ -27,6 +27,8 @@ CASES = [  # file, stream, damaged packets, the picture is right again from here
     ("prores.mov", "v", range(60, 68), 68),
     ("prores.mov", "v", (0,), 1),
     ("prores.mov", "v", (30, 90, 150), 151),
+    ("prores.mov", "v", range(60, 110), 110),  # 50 in a row: the most that is skipped
+    ("prores.mov", "v", range(60, 111), 200),  # 51: the last good picture stays to the end, with the sound
     ("h264.mp4", "v", (), 0),
     ("h264.mp4", "v", (60,), 75),
     ("h264.mp4", "v", range(60, 68), 75),
@@ -78,7 +80,7 @@ def clicks(path):
 
 def play(amcp, osc, number, name, stream, packets, right):
     title = f"{name}, {'sound' if stream == 'a' else 'picture'} " + (
-        "undamaged" if not packets else "packets " + ",".join(map(str, packets)))
+        "undamaged" if not packets else "packets " + (",".join(map(str, packets)) if len(packets) < 9 else f"{packets[0]}-{packets[-1]}"))
     clip = make(name, stream, packets)
     rec = os.path.join(HERE, "rec_damaged.mkv").replace("\\", "/")
     if os.path.exists(rec):
@@ -111,12 +113,24 @@ def play(amcp, osc, number, name, stream, packets, right):
           len(tail) == 5 and all(min(c % 200, 200 - c % 200) <= 3 for c in tail), f"ms: {tail}")
 
 
+def nothing_to_decode(amcp):
+    """Every picture damaged: reported as failed, not skipped for ever."""
+    clip = make("prores.mov", "v", range(FRAMES))
+    last = json_reply(amcp, "EVENTS 1-10")["last"]
+    amcp.cmd(f"PLAY 1-10 {clip} TAG dead")
+    time.sleep(2)
+    events = [(e["kind"], e["reason"]) for e in json_reply(amcp, f"EVENTS 1-10 {last}")["events"] if e["tag"] == "dead"]
+    check("every packet damaged: stalled (failed), once", events == [("stalled", "failed")], str(events))
+    amcp.cmd("CLEAR 1-10")
+
+
 def main():
     osc = OscWatch()
     osc.start()
     amcp = Amcp()
     for number, case in enumerate(CASES):
         play(amcp, osc, number, *case)
+    nothing_to_decode(amcp)
     failed = [r for r in harness.RESULTS if not r[1]]
     print(f"\n{len(harness.RESULTS) - len(failed)}/{len(harness.RESULTS)} checks passed")
 
