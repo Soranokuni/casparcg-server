@@ -28,16 +28,23 @@
 #include <common/env.h>
 #include <common/executor.h>
 #include <common/future.h>
+#include <common/timer.h>
 
 #include <core/producer/cg_proxy.h>
 
+#include <protocol/amcp/amcp_command_repository_wrapper.h>
+
+#include <boost/algorithm/string.hpp>
 #include <boost/asio.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/range/algorithm/remove_if.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <memory>
+#include <thread>
 #include <utility>
 
 #pragma warning(push)
@@ -47,12 +54,16 @@
 #pragma warning(pop)
 
 #ifdef WIN32
+#include <Windows.h>
+
 #include <accelerator/d3d/d3d_device.h>
 #endif
 
 namespace caspar::html {
 
 std::unique_ptr<executor> g_cef_executor;
+std::atomic<bool>         g_cef_answers{true};
+std::atomic<bool>         g_cef_failed{false};
 
 void caspar_log(const CefRefPtr<CefBrowser>&        browser,
                 boost::log::trivial::severity_level level,
@@ -238,9 +249,67 @@ bool intercept_command_line(int argc, char** argv)
     return CefExecuteProcess(main_args, CefRefPtr<CefApp>(new renderer_application(false, false)), nullptr) >= 0;
 }
 
+#ifdef WIN32
+// PlayOut fork: CEF keeps this file open, and nobody else may write to it, for as long as the server runs.
+bool is_cache_in_use(const std::wstring& cache_path)
+{
+    const auto file = CreateFileW((cache_path + L"/lockfile").c_str(),
+                                  GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr,
+                                  OPEN_EXISTING,
+                                  0,
+                                  nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(file);
+    return false;
+}
+
+// CEF does not start with the cache of another server, and cannot be started a second time. After a restart the
+// old server can still be ending. No channel starts before this returns, so it does not wait for long. Empty: none.
+std::wstring find_free_cache(const std::wstring& cache_path)
+{
+    if (!is_cache_in_use(cache_path))
+        return cache_path;
+
+    CASPAR_LOG(warning) << L"[html] Another server uses the CEF cache. Waiting up to 2 seconds for it to end.";
+    caspar::timer timer;
+    while (timer.elapsed() < 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (!is_cache_in_use(cache_path)) {
+            CASPAR_LOG(info) << L"[html] Waited " << timer.elapsed() << L" s for the CEF cache.";
+            return cache_path;
+        }
+    }
+
+    const auto name = boost::trim_right_copy_if(cache_path, boost::is_any_of(L"/\\")) + L"-";
+    for (int n = 2; n <= 4; ++n) {
+        if (!is_cache_in_use(name + std::to_wstring(n)))
+            return name + std::to_wstring(n);
+    }
+    CASPAR_LOG(error) << L"[html] Every CEF cache is in use.";
+    return L"";
+}
+#endif
+
+// HTML INFO: can this server show HTML pages? Asks CEF itself, so that it is also right before the first page.
+std::wstring info_command(protocol::amcp::command_context&)
+{
+    auto state = L"failed";
+    if (!g_cef_failed) {
+        auto       task     = begin_invoke([] {});
+        const auto answered = task.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready;
+        state               = answered ? L"ready" : L"notanswering";
+    }
+    return std::wstring(L"201 HTML INFO OK\r\n{\"state\":\"") + state + L"\"}\r\n";
+}
+
 void init(const core::module_dependencies& dependencies)
 {
     dependencies.producer_registry->register_producer_factory(L"HTML Producer", html::create_producer);
+
+    dependencies.command_repository->register_command(L"Query Commands", L"HTML INFO", info_command, 0);
 
     CefMainArgs main_args;
     g_cef_executor = std::make_unique<executor>(L"cef");
@@ -261,6 +330,13 @@ void init(const core::module_dependencies& dependencies)
             if (!boost::filesystem::path(cache_path).is_absolute()) {
                 cache_path = caspar::env::initial_folder() + L"/" + cache_path;
             }
+#ifdef WIN32
+            cache_path = find_free_cache(cache_path);
+            // Not even tried: CEF would make the server that has the cache open a Chrome window, and that server then
+            // does not end on EXIT.
+            if (cache_path.empty())
+                return false;
+#endif
             CASPAR_LOG(info) << L"[html] Using CEF cache path: " << cache_path;
             CefString(&settings.cache_path).FromWString(cache_path);
         }
@@ -271,6 +347,8 @@ void init(const core::module_dependencies& dependencies)
 
     if (!result) {
         CASPAR_LOG(error) << "[html] Failed to initialize CEF";
+        g_cef_failed = true; // no function of CEF may be called any more
+        g_cef_executor.reset();
         return;
     }
 
@@ -310,6 +388,9 @@ class cef_task : public CefTask
     void Execute() override
     {
         CASPAR_LOG(trace) << "[cef_task] executing task";
+        if (!g_cef_answers.exchange(true)) {
+            CASPAR_LOG(info) << "[html] CEF answers again.";
+        }
 
         try {
             function_();
@@ -328,8 +409,24 @@ class cef_task : public CefTask
 
 void invoke(const std::function<void()>& func) { begin_invoke(func).get(); }
 
+bool wait_for(std::future<void>& task)
+{
+    const auto limit = g_cef_answers ? std::chrono::milliseconds(5000) : std::chrono::milliseconds(100);
+    if (task.wait_for(limit) == std::future_status::ready) {
+        task.get();
+        return true;
+    }
+    if (g_cef_answers.exchange(false)) {
+        CASPAR_LOG(error) << "[html] CEF does not answer. No HTML page can be opened until it does.";
+    }
+    return false;
+}
+
 std::future<void> begin_invoke(const std::function<void()>& func)
 {
+    if (g_cef_failed)
+        CASPAR_THROW_EXCEPTION(caspar_exception() << msg_info("CEF is not running."));
+
     CefRefPtr<cef_task> task = new cef_task(func);
 
     if (CefCurrentlyOn(TID_UI)) {

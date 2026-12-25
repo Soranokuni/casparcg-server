@@ -9,7 +9,7 @@ param(
     [string]$PlayOutDir = 'D:\AetherSuite\PlayOut',
     [string]$Label = 'last',
     [string[]]$Scripts = @('harness.py', 'first_frame.py', 'extra.py', 'regress.py', 'fillers.py',
-                            'failed.py', 'fault.py', 'depth.py', 'cg_escape.py', 'cg_load.py', 'damaged.py', 'leak.py',
+                            'failed.py', 'fault.py', 'depth.py', 'cg_escape.py', 'cg_load.py', 'cg_stuck.py', 'damaged.py', 'leak.py',
                             'audio_streams.py')
 )
 $ErrorActionPreference = 'Stop'
@@ -54,3 +54,13 @@ try {
 } finally {
     Stop-Process -Id $server.Id -Force
 }
+
+# With servers of its own. Not at once: the one above must have left the folder of the CEF cache.
+Start-Sleep -Seconds 3
+$log = Join-Path $here 'restart.log'
+$ErrorActionPreference = 'Continue'
+python -I (Join-Path $here 'restart.py') $ExeDir *> $log
+$summary = Select-String -Path $log -Pattern 'checks passed' | Select-Object -Last 1
+"{0,-17} {1}" -f 'restart.py', $summary.Line
+Select-String -Path $log -Pattern '^FAIL|^Traceback|Error:' | ForEach-Object { '    ' + $_.Line }
+Copy-Item $log (Join-Path $here "captures\$Label\logs") -Force

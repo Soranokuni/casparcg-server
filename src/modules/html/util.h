@@ -33,6 +33,10 @@ const std::string LOG_MESSAGE_NAME    = "CasparCGLog";
 void              invoke(const std::function<void()>& func);
 std::future<void> begin_invoke(const std::function<void()>& func);
 
+// PlayOut fork: waits for a task of begin_invoke, but not for ever. False when the CEF thread does not get it done
+// in 5 seconds, or in 0.1 seconds while it still has not answered an earlier one. The task can run later.
+bool wait_for(std::future<void>& task);
+
 std::pair<bool, bool> is_gpu_shared_texture_enabled();
 
 } // namespace caspar::html
