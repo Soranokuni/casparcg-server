@@ -232,8 +232,8 @@ air in these cases:
   usually within a tenth of a second, and also while the item still waits in the queue. It works with
   `STALL 0` too. A slow file (a network disk) is never `failed`: it is only not ready, and `STALL`
   decides how long a take may wait. A skipped item gets no `onair` and its on-air actions do not run.
-- A `FALLBACK <clip>` without a picture is reported the same way, as soon as it is set (and again when the
-  layer is made anew after `CLEAR`), and is never used.
+- A `FALLBACK <clip>` without a picture is reported the same way, as soon as it is set, and is never used. On
+  a layer that does not exist yet the report comes with the first command that makes the layer, and again after `CLEAR`.
 - A `SEEK` past the last picture is `failed` too, also when the file's sound is longer than its picture.
   Before F1 such a trim aired as black with sound.
 - `STALL` is counted in ticks (25 per second on a 1080i50 channel). `0` turns stall detection off.
@@ -702,7 +702,7 @@ frame, which graphics.
 | `first_frame.py` | 57 | Takes of a normal, a slow, a short and a one-frame clip on 50p and 1080i50: every frame once, the first one too, and exactly `LENGTH` ticks to the next queued item. `LOOP`. |
 | `failed.py` | 56 | Files that do not open or have no picture, a `SEEK` after the end, `h264_tta_undecodable.mkv` and `pmtchange.ts` of the FATE set: `stalled (failed)` once, the fallback or the next item instead of black, also in the queue without a gap. Slow files over HTTP are not `failed`; `stalled (start)`. Audio files still play. |
 | `fault.py` | 34 | The error failover, frame by frame: to the next AUTO item, the fallback, a filler, nothing; on the first and the second field; two failures in a row. |
-| `depth.py` | 23 | 12 items: the first three open, handles and threads of the rest, exact cuts through the whole queue, a file deleted while it waits. A clip with a key file and a failing producer far back in the queue. Eight takes in a row, then `CALL … SEEK`. |
+| `depth.py` | 24 | 12 items: the first three open, handles and threads of the rest, exact cuts through the whole queue, a file deleted while it waits. A clip with a key file and a failing producer far back in the queue. Eight takes in a row, then `CALL … SEEK` and a wrong `CALL`. |
 | `cg_escape.py` | 22 | `CG ADD`, `CG UPDATE` and `ONAIR … CG ADD` with PlayOut's own escaping: a probe template must receive the JSON byte for byte (Greek, quotes, `\`, line breaks, U+2028, an SVG). Then the real `advisory.html` is drawn on a 1080i50 channel and saved as PNG. `cg_escape.py --compare <a> <b>` compares the pictures of two builds. |
 | `audio_streams.py` | 15 | One tone per source channel: stereo, mono, 8 mono tracks, 4 channels without a layout, and audio tracks before the video. Prints which tone reaches which output channel. |
 | `stdin_cpu.ps1` | — | Idle CPU with stdin at end-of-file against a console stdin. |
@@ -717,7 +717,7 @@ frames and is sensitive to load: while other builds ran on the laptop it lost 1 
 96 of 96 when run again. Once, on the same busy laptop, a freshly started server accepted no AMCP connection for 37 s;
 10 of 10 later starts (5 per build) answered in 1.0 s. Not explained; watch for it.
 
-2026-12-25, package F1, on `65924ec4`: **468 of 468** in one run: the 298 above and the four new scripts (170). The 298
+2026-12-25, package F1, on `f58490a9`: **469 of 469** in one run: the 298 above and the four new scripts (171). The 298
 give the same result, advisory pictures and audio table on `6dee72e0`. What changed, before and after:
 
 | Measured | `6dee72e0` | F1 |
@@ -810,6 +810,7 @@ Package F1 (branch `playout/2.5.1-f1`), each with a test that fails on the build
 3. `feat(core)`: a producer that fails on purpose, to test the error failover (`fault.py`). Its first run
    found an empty field when a producer failed on the second field of a frame; fixed in the same commit.
 4. `feat(core)`: only the next queued items hold an open decoder (`depth.py`).
+5. `fix(core)`, three commits: what the reviews of 2 and 4 found.
 
 CasparCG is GPL-3. If the fork is given to anyone outside the organisation, its source must be
 offered too. PlayOut talks to it over the network and is not affected.
