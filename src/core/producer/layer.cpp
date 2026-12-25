@@ -80,6 +80,9 @@ struct layer::impl
     bool                                       ended_reported_  = false;
     bool                                       fg_delivered_    = false; // the foreground has delivered a frame
     int                                        stall_count_     = 0;     // ticks without a new frame since then
+    const frame_producer*                      opening_item_    = nullptr; // the first waiting item that is not ready
+    int                                        opening_ticks_   = 0;     // ticks that it has been opening
+    int                                        slow_ticks_      = 0;     // ticks that the disk still counts as slow
     std::int64_t                               frames_left_     = 0;
     std::vector<layer_event>                   events_;
     std::vector<std::shared_ptr<item_actions>> pending_actions_;
@@ -584,16 +587,58 @@ struct layer::impl
         return (background_ != frame_producer::empty() ? 1 : 0) + static_cast<int>(queue_.size());
     }
 
+    // Fields until an item ends. Unknown (still opening) and endless count as very long.
+    static double remaining(const spl::shared_ptr<frame_producer>& producer)
+    {
+        if (producer == frame_producer::empty() || producer->has_failed())
+            return 0;
+        const auto frames = producer->nb_frames();
+        return frames == std::numeric_limits<std::uint32_t>::max()
+                   ? std::numeric_limits<double>::max()
+                   : std::max(0.0, static_cast<double>(frames) - producer->frame_number());
+    }
+
     // The items next in line hold an open decoder, so they are ready at the cut. The ones behind them
-    // are opened when they move up.
+    // are opened when they move up, but never later than 10 seconds before their turn: many short clips
+    // are open together. When a file needs more than a second to open, the disk is slow: then all
+    // waiting items are opened, as without a limit, for the next 10 minutes.
     void open_waiting()
     {
         foreground_->open(); // taken before it came near
         background_->open();
+
         const auto limit = static_cast<std::size_t>(queue_open_limit());
-        for (std::size_t n = 0; n < queue_.size() && n + 1 < limit; ++n) {
-            queue_[n].producer->open();
+        if (limit == 0 || queue_.empty()) {
+            opening_item_ = nullptr;
+            return;
         }
+
+        if (opening_item_ && opening_ticks_ > format_desc_.hz) {
+            slow_ticks_ = static_cast<int>(600 * format_desc_.hz);
+        } else if (slow_ticks_ > 0) {
+            --slow_ticks_;
+        }
+
+        const auto            lead    = 10 * format_desc_.fps;
+        const bool            slow    = slow_ticks_ > 0;
+        auto                  ahead   = remaining(foreground_) + remaining(background_);
+        const frame_producer* opening = nullptr;
+        const auto            look    = [&](frame_producer& producer) {
+            if (!opening && !producer.is_ready() && !producer.has_failed())
+                opening = &producer;
+        };
+        look(*background_);
+
+        for (std::size_t n = 0; n < queue_.size(); ++n) {
+            const auto& producer = queue_[n].producer;
+            if (n + 1 < limit || ahead < lead || slow) {
+                producer->open();
+                look(*producer);
+            }
+            ahead += remaining(producer);
+        }
+        opening_ticks_ = opening && opening == opening_item_ ? opening_ticks_ + 1 : 0;
+        opening_item_  = opening;
     }
 
     void queue_push(spl::shared_ptr<frame_producer> producer, bool auto_play, item_info info)

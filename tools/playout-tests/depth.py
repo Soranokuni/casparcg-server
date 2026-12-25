@@ -11,7 +11,9 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import http.server
 import harness  # noqa: E402
+import failed as failed_files  # noqa: E402
 from harness import HERE, Amcp, OscWatch, check, expect, json_reply  # noqa: E402
 
 ITEMS = 12
@@ -29,11 +31,12 @@ def keyed_and_fault(amcp, osc):
     """Every kind of file item opens at its turn: also a clip with a key file, and the test producer."""
     for name in ("keyed.mov", "keyed_A.mov"):
         shutil.copyfile(os.path.join(MEDIA, "clipa.mov"), os.path.join(MEDIA, name))
-    amcp.cmd("PLAY 1-10 clipa LENGTH 40 TAG k0")
+    amcp.cmd("PLAY 1-10 slate LOOP TAG k0")  # endless: what waits behind is not near its turn
     for n, clip in enumerate(["clipb", "clipc", "clipb", "clipc", "keyed", '"[FAULT]" THROW 10 clipb', "clipa"], 1):
         amcp.cmd(f"QUEUE 1-10 {clip} LENGTH 25 AUTO TAG k{n}")
     waiting = json_reply(amcp, "QUEUE 1-10 INFO")["waiting"]
     check("a clip with a key file waits closed", [w["open"] for w in waiting if w["tag"] == "k5"] == [False], str(waiting))
+    amcp.cmd("PLAY 1-10")
     check("it goes on air at its turn, and so does the one after", osc.wait_event(1, 10, "onair", "k7", 8))
     events = json_reply(amcp, "EVENTS 1-10")["events"]
     onair = {e["tag"]: e["frame"] for e in events if e["kind"] == "onair"}
@@ -44,7 +47,7 @@ def keyed_and_fault(amcp, osc):
 
 def early_call(amcp):
     """CALL on an item that was taken before its file was open: a reply, and the seek is done."""
-    amcp.cmd("PLAY 1-10 clipa TAG c0")
+    amcp.cmd("PLAY 1-10 slate LOOP TAG c0")
     for n in range(1, 9):
         amcp.cmd(f"QUEUE 1-10 clipb TAG c{n}")
     for n in range(1, 9):
@@ -66,7 +69,7 @@ def early_call(amcp):
 def bad_call(amcp):
     """A wrong CALL on an item that is not open yet must not hold up the channel."""
     slowest = 0.0
-    amcp.cmd("PLAY 1-10 clipa TAG c0")
+    amcp.cmd("PLAY 1-10 slate LOOP TAG c0")
     for n in range(1, 9):
         amcp.cmd(f"QUEUE 1-10 clipb TAG c{n}")
     other = Amcp()
@@ -82,12 +85,71 @@ def bad_call(amcp):
     thread = threading.Thread(target=poll)
     thread.start()
     time.sleep(0.2)
-    amcp.sock.sendall(("BEGIN\r\n" + "PLAY 1-10\r\n" * 8 + "CALL 1-10 FOO\r\nCOMMIT\r\n").encode())
+    Amcp().sock.sendall(("BEGIN\r\n" + "PLAY 1-10\r\n" * 8 + "CALL 1-10 FOO\r\nCOMMIT\r\n").encode())
     time.sleep(1.5)
     done.set()
     thread.join()
     check("a wrong CALL on a clip that is not open yet does not stop the channel", slowest < 0.1, f"{slowest * 1000:.0f} ms")
     Amcp().cmd("CLEAR 1-10")
+
+
+def onair_frames(amcp, last):
+    return {e["tag"]: e["frame"] for e in json_reply(amcp, f"EVENTS 1-10 {last}")["events"] if e["kind"] == "onair"}
+
+
+def slow_disk(amcp, osc):
+    """Never worse than <queue-open> 0: clips of one second in a row, from a disk that answers late."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", failed_files.PORT), failed_files.Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{failed_files.PORT}"
+    for ms in (0, 300, 900, 2500, 4500):
+        last = json_reply(amcp, "EVENTS 1-10")["last"]
+        amcp.cmd("PLAY 1-10 slate LOOP TAG s0")
+        for n in range(1, 11):
+            # No SEEK: this server cannot seek, and then a clip may never start (on the build before F1 too).
+            clip = "slow" if ms == 0 else f'"{url}/{ms}/{n}.mov"'
+            amcp.cmd(f"QUEUE 1-10 {clip} LENGTH 50 AUTO TAG s{ms}_{n}")
+        time.sleep(ms / 1000 + 1.0)  # the time in which queue-open 0 has everything open
+        amcp.cmd("PLAY 1-10")
+        check(f"ten clips of 1 s, files {ms} ms late: all go on air", osc.wait_event(1, 10, "ended", f"s{ms}_10", 16))
+        on = onair_frames(amcp, last)
+        gaps = [on.get(f"s{ms}_{n + 1}", 0) - on.get(f"s{ms}_{n}", 0) for n in range(1, 10)]
+        check("without a gap", gaps == [50] * 9, str(gaps))
+        amcp.cmd("CLEAR 1-10")
+
+    # The queue changes while files are opening.
+    last = json_reply(amcp, "EVENTS 1-10")["last"]
+    amcp.cmd("PLAY 1-10 slate LOOP TAG r0")
+    for n in range(1, 6):
+        amcp.cmd(f'QUEUE 1-10 "{url}/1200/r{n}.mov" LENGTH 25 AUTO TAG r{n}')
+    time.sleep(0.3)
+    expect(amcp, "QUEUE 1-10 CLEAR AFTER r1", 201, "QUEUE CLEAR AFTER while files are opening")
+    expect(amcp, "PLAY 1-10", 202, "PLAY without a clip while it is opening")
+    amcp.cmd("QUEUE 1-10 clipb LENGTH 25 AUTO TAG r9")
+    check("the opening clip goes on air, then the new one", osc.wait_event(1, 10, "ended", "r9", 6))
+    time.sleep(1.5)
+    on = onair_frames(amcp, last)
+    check("the removed ones never do, and there is no gap", set(on) == {"r0", "r1", "r9"} and on["r9"] - on["r1"] == 25, str(on))
+    amcp.cmd("CLEAR 1-10")
+    server.shutdown()
+
+
+def replaced_file(amcp, osc):
+    """A file that is replaced while it waits closed plays with its new content."""
+    path = os.path.join(MEDIA, "gone.mov")
+    shutil.copyfile(os.path.join(MEDIA, "clipa.mov"), path)
+    amcp.cmd("PLAY 1-10 slate LOOP TAG p0")
+    for n in range(1, 6):
+        amcp.cmd(f"QUEUE 1-10 {'gone' if n == 5 else 'clipb LENGTH 25'} AUTO TAG p{n}")
+    shutil.copyfile(os.path.join(MEDIA, "short3.mov"), path)
+    amcp.cmd("PLAY 1-10")
+    check("a file that was replaced goes on air", osc.wait_event(1, 10, "ended", "p5", 6))
+    events = {(e["kind"], e["tag"]): e["frame"] for e in json_reply(amcp, "EVENTS 1-10")["events"]}
+    check("with no gap, and with its new content", events.get(("onair", "p5"), 0) - events[("onair", "p4")] == 25 and
+          events[("ended", "p5")] - events[("onair", "p5")] < 10, str(events[("ended", "p5")] - events[("onair", "p5")]))
+    amcp.cmd("CLEAR 1-10")
+    time.sleep(1.0)
+    os.remove(path)
 
 
 def main():
@@ -144,6 +206,8 @@ def main():
     keyed_and_fault(amcp, osc)
     early_call(amcp)
     bad_call(amcp)
+    replaced_file(amcp, osc)
+    slow_disk(amcp, osc)  # last: after it the engine keeps every item open for 10 minutes
 
     failed = [r for r in harness.RESULTS if not r[1]]
     print(f"\n{len(harness.RESULTS) - len(failed)}/{len(harness.RESULTS)} checks passed")
