@@ -17,6 +17,8 @@ the engine state from OSC file paths and positions. Everything else stays stock 
   an empty layer, and `FALLBACK LIST` (fillers that play when the queue runs dry).
 - Tag `baseline-2026-12` = `9e143206`: the return point before Aether Suite 4.0.0. It never moves.
 - `6dee72e0` (2026-12-24) — merge of `origin/v2.5.x` again. What came in and what stayed out: §12.
+- Branch `playout/2.5.1-f1` (2026-12-25, package F1): the first cut is exact, a file without a picture is
+  reported and skipped, far queue items open later, and a way to test the error failover (§11).
 - Target: x64 broadcast PCs. Development and build: Windows 11 on ARM64 (see §2).
 
 Contents
@@ -154,8 +156,19 @@ with no help from the client. Each item keeps its own `AUTO` flag, `SEEK`, `LENG
 - `LOADBG` replaces only the background. The queue behind it stays.
 - `PLAY` and `LOAD` with a clip are takes: they drop the background and the queue (§6).
 - `PLAY 1-10` without a clip promotes the background. The queue then moves up.
-- Producers of queued items are created when they are queued, so they are ready at the cut. Keep
-  the queue short (PlayOut: 2 to 3 items). Each queued clip holds an open decoder.
+- The next three waiting items (the background and two more) hold an open decoder, so they are ready
+  at the cut. A video file queued behind them is only looked up (a missing file gives `404` at any
+  depth). It is opened when it moves up into the first three, on a worker thread, so a slow disk never
+  blocks a tick. No command is refused for depth. The number is `<playout><queue-open>` (§4.6).
+- Stills, live inputs, templates and the mask of a `STING` are always opened at once. Inside
+  `BEGIN … COMMIT` all files are: the engine does not know the depth yet.
+- `CALL` on an item that was taken before its file was open answers `202 CALL OK` without a value, and runs
+  when the file is open.
+- What it saves (laptop, 1080i50 channel, 8 waiting items): with an MPEG-2 MXF 957 MB more memory
+  instead of 2397, 1296 handles instead of 3454 and 125 threads instead of 336; with an H.264 mp4 674 MB
+  instead of 1764, 1507 handles instead of 3995 and 129 threads instead of 342. Each open item costs about
+  220–310 MB, 430–500 handles and 40 threads.
+- An item that will never show a frame (§3.5) stays in the queue and is skipped at its turn.
 
 ### 3.4 On-air actions
 
@@ -166,6 +179,17 @@ runs when the item goes on air. There are two kinds:
 |---|---|---|
 | **Stage** | `LOADBG`, `LOAD`, `PLAY`, `PAUSE`, `RESUME`, `STOP`, `CLEAR <ch>-<layer>`, `CALL`, `CALLBG`, `MIXER <property> <values>`, `MIXER CLEAR` | On the item's first frame. The command is checked and its producers are created when the `ONAIR` arrives. The recorded stage operations run inside the tick in which the item goes on air, before any layer is drawn. |
 | **Deferred** | `CG ADD`, `CG PLAY`, `CG STOP`, `CG NEXT`, `CG REMOVE`, `CG CLEAR`, `CG UPDATE`, `CG INVOKE`; and `PLAY`/`LOAD`/`LOADBG` of a live input (`DECKLINK`, `BLUEFISH`, `[NDI]`, `ndi://`) | Starts right after that tick, on a separate thread. CG commands work on the channel directly, so they cannot be recorded. A live input is opened only then, never when the `ONAIR` arrives (it could be minutes early, while another producer still holds the input). Expect one or more frames, plus the template load or device open time. |
+
+**How late a deferred `CG` command shows** (`cg_cut.py`, laptop, template already loaded, 24 cuts each):
+
+| Channel | Stage command (`PLAY` of a still) | `CG UPDATE`, `CG INVOKE` |
+|---|---|---|
+| 1080p50 | on the first frame, 24 of 24 | 1 frame after the cut, 46 of 48 |
+| 1080i50 | on the first field, 24 of 24 | 1 frame (2 fields) after the cut, 46 of 48 |
+
+The other four are the first command after the template was loaded, one per run: 2 to 3 frames late at 1080i50, 3
+to 4 at 1080p50. The delay is constant, so nothing was changed in the engine. A graphic that must hit the cut
+exactly has to be a still or a clip.
 
 Not allowed (reply `403`): other commands, `SWAP`, `CLEAR` of a whole channel, `MIXER COMMIT`,
 `MIXER MASTERVOLUME`, MIXER queries (no values), `DEFER`, and any command for another channel.
@@ -188,6 +212,7 @@ air in these cases:
 | The decoder stalls: frames came, then none for `STALL` ticks | The AUTO background if there is one, else the fallback. | `stalled (stall)`, then `offair`/`onair (stall)` |
 | A take is not ready after `STALL` ticks | The AUTO background, else the fallback. | `stalled (start)` |
 | The producer throws an exception | The AUTO background, else the fallback, else stock behaviour (the layer empties). | `offair`/`onair (error)` |
+| The file has no frame to show: it does not open, or it ends without one picture | The item is skipped: the next AUTO item, else the fallback, else the item on air stays (its last frame holds). | `stalled (failed)` once, as soon as it is certain; then `onair <next> (error)` |
 
 - While the fallback is on air, an AUTO item (`QUEUE … AUTO`, `LOADBG … AUTO`) replaces it on the
   next frame. `PLAY` also replaces it.
@@ -203,6 +228,14 @@ air in these cases:
   producers of 2.5.1 already try the name as an absolute path first, then under the media folder. In
   AMCP write `/` (or `\\`): a single `\` inside quotes is an escape character. Keep the fallback on a
   local disk, so a share outage cannot take it out with the media.
+- **`failed` is not a time limit.** It is reported when the decoder itself says that nothing will come:
+  usually within a tenth of a second, and also while the item still waits in the queue. It works with
+  `STALL 0` too. A slow file (a network disk) is never `failed`: it is only not ready, and `STALL`
+  decides how long a take may wait. A skipped item gets no `onair` and its on-air actions do not run.
+- A `FALLBACK <clip>` without a picture is reported the same way, as soon as it is set (and again when the
+  layer is made anew after `CLEAR`), and is never used.
+- A `SEEK` past the last picture is `failed` too, also when the file's sound is longer than its picture.
+  Before F1 such a trim aired as black with sound.
 - `STALL` is counted in ticks (25 per second on a 1080i50 channel). `0` turns stall detection off.
   The stall check works without a fallback clip too: then a stall skips to the AUTO background.
 
@@ -225,7 +258,7 @@ air in these cases:
   `FALLBACK LIST 500` when it opens but fails or decodes nothing; `file` = the file name), and the next
   file is tried at once. This happens while the filler before it plays, so the skip has no gap when
   that filler is longer than about 1 s. ffmpeg accepts an unreadable `.mov` and fails inside its own
-  thread, so most broken files are found by the 1 s limit. When every file fails, the layer reports
+  thread; the list sees that failure at once (before F1 it waited out the 1 s). When every file fails, the layer reports
   `stalled` once and airs the slate (below), reason `fallback slate`; without a slate it holds its
   last frame, reason `fallback`. The folder is tried again every 5 s, and the next filler that opens
   replaces the slate.
@@ -257,7 +290,7 @@ to the CasparCG log at info level, for example:
 | `onair` | The item shows its first frame on this tick. | `auto`, `take`, `ended`, `stall`, `error` (how it came on air) |
 | `offair` | The item stops being on air on this tick. | `auto`, `take`, `stop`, `clear`, `ended`, `stall`, `error` |
 | `ended` | The item showed its last frame on the tick before. | `ended` |
-| `stalled` | The item delivered no frame for `STALL` ticks, or did not start; or no filler could be opened. | `stall`, `start`, `fallback` |
+| `stalled` | The item delivered no frame for `STALL` ticks, or did not start; or it has no frame to show (it can still be waiting); or no filler could be opened. | `stall`, `start`, `failed`, `fallback` |
 | `actionfailed` | A deferred on-air command failed, or a filler could not be opened. | the command and its code, for example `CG ADD 404`, `FALLBACK LIST 404` |
 
 `seq` counts per layer index and starts at 1 after each server start. `instance` (in `EVENTS` and
@@ -315,14 +348,15 @@ Reply `201 QUEUE INFO OK` and one line of JSON:
 ```json
 {"channel":1,"layer":10,"instance":1792065829887,"frame":553,"event_seq":14,
  "foreground":{"tag":"a","producer":"ffmpeg","frame":5,"frames":50,"paused":false,"starting":false},
- "waiting":[{"tag":"b","producer":"transition","auto":true},{"tag":"c","producer":"transition","auto":true}],
+ "waiting":[{"tag":"b","producer":"transition","auto":true,"open":true},{"tag":"c","producer":"transition","auto":true,"open":true}],
  "fallback":{"set":true,"tag":"slate","active":false,"stall":50,"mode":"clip","files":1,"current":null,"slate":null}}
 ```
 
 - `foreground` is `null` when the layer does not exist. `frames` is `-1` for an endless producer.
   `frame` and `frames` count fields on an interlaced channel, as `SEEK` and `LENGTH` do.
 - `starting` is `true` for a take that has not shown its first frame yet.
-- `waiting` lists the background first, then the queue.
+- `waiting` lists the background first, then the queue. `open` is `false` for a file that is opened
+  later (§3.3).
 - `fallback.mode` is `"list"` after `FALLBACK LIST`, else `"clip"`. `files` is the number of files in
   the list (1 for a clip, 0 when no fallback is set). `current` is the file on air while the fallback
   is active: the filler's file name, or the `<clip>` as given (also the slate); `null` otherwise.
@@ -404,6 +438,23 @@ Events of a filler (and `actionfailed` of a filler that could not be opened) hav
 {"seq":31,"frame":1930,"time":1792147563096,"kind":"onair","tag":"fallback:2","reason":"auto","file":"f2.mov"}
 ```
 
+### 4.6 Settings in `casparcg.config`
+
+Both are optional. Without them the server behaves as described here.
+
+```xml
+<playout>
+  <queue-open>3</queue-open>
+  <fault-injection>false</fault-injection>
+</playout>
+```
+
+- `queue-open`: how many waiting items per layer hold an open decoder. `0` = all of them, as before F1.
+- `fault-injection`: **tests only, never on air.** `true` adds a producer that fails on purpose:
+  `PLAY 1-10 "[FAULT]" THROW <n> <clip>` plays `<clip>` and throws instead of its frame `<n>` (from 0;
+  fields on an interlaced channel). It works with `QUEUE` and `LOADBG` too. The server logs a warning at
+  the start. When it is off, `[FAULT]` is an unknown file: `404`.
+
 ---
 
 ## 5. OSC reference
@@ -445,6 +496,13 @@ dropped packet delays an event; it never loses it. A client should:
   long. This upstream race was rare while an empty layer flashed the fallback (the slate gave the
   transition a frame to show); the F2 fix (§3.5) made it common on takes into an empty layer
   (live tests: 1 in 15 runs on the old build, 5 in 15 with F2 alone, 0 in 8 with both).
+- **A take holds its first picture for one tick, not two.** Stock starts to give frames when one is
+  decoded, but needs four in the buffer for the next one. A take could therefore show frame 0 on two
+  ticks (or more, on a slow file) and the first item ran one tick long: 51 ticks instead of 50 to the
+  first queue cut. Now both wait for the same four frames, or for the whole clip when it is shorter.
+  `LOOP` and `CALL … SEEK` during playback are unchanged.
+- **A file without a picture is no longer on air as black.** Stock sent an empty frame when a file
+  ended before its first picture; the clip counted as ready. A file with sound only still plays.
 - **New log lines** at info level: `[event] …`, and warnings for stalls and failovers.
 - **ffmpeg `frame_number()`** never wraps before the first frame (§7).
 - **Console input on Windows.** When stdin is not a console (a closed pipe, a file, no handle) and a
@@ -641,6 +699,10 @@ frame, which graphics.
 | `extra.py` | 31 | `BEGIN`/`COMMIT` with QUEUE and ONAIR, PLAY drops the queue, `CLEAR AFTER`, decoder stall over HTTP: 1.2 s of stream, 25 ticks without frames, then `stalled`, `offair (stall)`, `onair slate (stall)`. `ONAIR … PLAY 1-20 DECKLINK 1` is accepted without opening a device and runs after the cut (it fails there: the laptop has no card). |
 | `fillers.py` | 96 | Absolute fallback path outside the media folder (with and without extension, missing → 404, QUEUE INFO `current`). F2: `LOADBG` + `PLAY` into an empty layer with a fallback set gives no fallback event and no `empty replaced by fallback` log line; `QUEUE` without AUTO and `STOP` start no fallback; a real item that ends still falls back on the same tick. `FALLBACK LIST`: empty or missing folder → 404, rotation in name order with counted tags and `file`, `ended`/`offair (auto)`/`onair (auto)` on one tick 20 frames apart, recording checked frame by frame (each filler shows its 20 frames once, gapless after the item before), AUTO and PLAY replace a filler, fillers return after the AUTO item, a broken file skipped without a gap and reported as `actionfailed`, all files broken → `stalled (fallback)`, `SHUFFLE NOREPEAT 2`, LIST and clip replace each other, QUEUE INFO `mode`/`files`/`current`, OSC sixth argument. |
 | `regress.py` | 22 | Untagged use shows no new OSC addresses; every new OSC address; `INFO` carries tags; a real `CG ADD` of PlayOut's `playout/advisory.html` as a deferred on-air action. |
+| `first_frame.py` | 57 | Takes of a normal, a slow, a short and a one-frame clip on 50p and 1080i50: every frame once, the first one too, and exactly `LENGTH` ticks to the next queued item. `LOOP`. |
+| `failed.py` | 56 | Files that do not open or have no picture, a `SEEK` after the end, `h264_tta_undecodable.mkv` and `pmtchange.ts` of the FATE set: `stalled (failed)` once, the fallback or the next item instead of black, also in the queue without a gap. Slow files over HTTP are not `failed`; `stalled (start)`. Audio files still play. |
+| `fault.py` | 34 | The error failover, frame by frame: to the next AUTO item, the fallback, a filler, nothing; on the first and the second field; two failures in a row. |
+| `depth.py` | 23 | 12 items: the first three open, handles and threads of the rest, exact cuts through the whole queue, a file deleted while it waits. A clip with a key file and a failing producer far back in the queue. Eight takes in a row, then `CALL … SEEK`. |
 | `cg_escape.py` | 22 | `CG ADD`, `CG UPDATE` and `ONAIR … CG ADD` with PlayOut's own escaping: a probe template must receive the JSON byte for byte (Greek, quotes, `\`, line breaks, U+2028, an SVG). Then the real `advisory.html` is drawn on a 1080i50 channel and saved as PNG. `cg_escape.py --compare <a> <b>` compares the pictures of two builds. |
 | `audio_streams.py` | 15 | One tone per source channel: stereo, mono, 8 mono tracks, 4 channels without a layout, and audio tracks before the video. Prints which tone reaches which output channel. |
 | `stdin_cpu.ps1` | — | Idle CPU with stdin at end-of-file against a console stdin. |
@@ -654,6 +716,18 @@ Result on the laptop (x64 under emulation), 2026-10-15: **165 of 165 checks pass
 frames and is sensitive to load: while other builds ran on the laptop it lost 1 or 2 checks on each build, and passed
 96 of 96 when run again. Once, on the same busy laptop, a freshly started server accepted no AMCP connection for 37 s;
 10 of 10 later starts (5 per build) answered in 1.0 s. Not explained; watch for it.
+
+2026-12-25, package F1, on `65924ec4`: **468 of 468** in one run: the 298 above and the four new scripts (170). The 298
+give the same result, advisory pictures and audio table on `6dee72e0`. What changed, before and after:
+
+| Measured | `6dee72e0` | F1 |
+|---|---|---|
+| Takes of real files at 1080i50 where the next cut came one tick late | 15 of 36 | 0 of 36 |
+| Ticks from `PLAY` to on air, both builds in turn, quiet PC (24 takes each): 1080p25 H.264; 1080i50 MXF | 4.6; 2.0 | 4.7; 2.2 |
+| `failed.py` as first written: checks passed | 26 of 53 | 53 of 53 |
+| Memory of 8 waiting items (MXF; mp4) | 2397; 1764 MB | 957; 674 MB |
+
+A recording can begin with an old picture: a channel without a consumer keeps its last one (stock behaviour).
 
 `stdin_exit.py` on the laptop:
 
@@ -675,18 +749,22 @@ Notes:
 - **Not tested on DeckLink hardware.** The laptop has no card. Test on the broadcast PC: DeckLink
   output, the live recipe, and `is_ready()` of the DeckLink producer when there is no input signal
   (a take of a live input may stay `starting` until a signal comes).
-- **The error failover is not tested live.** A producer cannot be made to throw on demand. The path
-  was reviewed only. Its events can be stamped one frame late, because the failover happens during
-  the draw and events are stamped before it.
-- **The "start" stall was not tested live** (a take that never becomes ready).
-- **CG on-air commands are not frame-exact** (§3.4).
+- **The events of an error failover are stamped one frame late.** The failover happens during the draw,
+  and events are stamped before it. The picture has no gap (`fault.py`).
+- **A read error in the middle of a clip can stop its picture for good.** The decoder thread ends at the
+  first error that ffmpeg returns for a packet (stock behaviour). `STALL` then moves on to the next item.
+- **`LOOP` opens the file again at each turn.** On a loaded PC the last picture can hold for some ticks
+  there (seen on the old build and on F1, never on an idle PC).
+- **A clip that is closed while it is still opening leaves about 325 Windows handles behind**, in stock
+  code too (measured on `6dee72e0`: 24 clips queued and cleared at once, 7800 handles). A clip that had a
+  second to open leaves none. It costs no memory, but a client should not queue and clear in quick turns.
+- **CG on-air commands are not frame-exact**: one frame after the cut with the template loaded (§3.4).
 - **`SWAP`** moves layers without events. A swapped layer keeps its fallback setting, the index does not.
 - **Tags must be unique per layer** for exact results (§3.1).
 - **Fillers hold one extra open decoder** (the next filler). A filler file that is replaced on disk
   while the list is set is opened by name at its turn; a file added to the folder needs a new
   `FALLBACK LIST`.
-- **Long soak test not done.** The 165 checks run for about two minutes. Each queued item holds an
-  open decoder, and the engine does not limit the queue depth yet.
+- **Long soak test not done.** The whole kit runs for about five minutes.
 - **Upstream fixes after v2.5.1 are merged** (`origin/v2.5.x`, merge `520596b2`: CEF crashes, the
   channel monitor snapshot race, DeckLink v210 colours and others). They touch none of the fork's
   files. Merge `origin/v2.5.x` again when upstream adds fixes, and re-run the tests (last: §12).
@@ -706,7 +784,11 @@ Notes:
 | `src/protocol/amcp/AMCPCommand.h` | `layer_index()` accessor. |
 | `src/modules/ffmpeg/producer/ffmpeg_producer.cpp` | The §7 fix. |
 | `src/shell/main.cpp`, `platform_specific.h`, `windows_specific.cpp`, `linux_specific.cpp` | Console input: stop without a console, no `pause` after `EXIT` without a console (§6). |
-| `src/core/CMakeLists.txt` | Lists `layer_item.h`. |
+| `src/core/producer/late_producer.h`, `late_producer.cpp` | New: a queued file that is opened when its turn comes near, on a worker thread. |
+| `src/core/producer/fault/` | New: `[FAULT] THROW`, registered in `src/shell/server.cpp` only with `<fault-injection>` (§4.6). |
+| `src/core/producer/frame_producer.h` and the wrappers (registry proxy, transition, sting, separated) | `has_failed()`, `open()`, `is_open()`. |
+| `src/modules/ffmpeg/producer/av_producer.cpp` | Starts with four pictures ready, not one (§6); `has_failed()`. |
+| `src/core/CMakeLists.txt` | Lists the new files. |
 | `tools/playout-tests/` | The live test kit. |
 
 This is a private fork: nothing goes to the official CasparCG repository. The change set is one
@@ -720,6 +802,14 @@ full test kit runs on the last one:
 5. `feat(core)`: on-air actions.
 6. `feat(core)`: fallback and stall failover.
 7. `docs`: this document and `tools/playout-tests`.
+
+Package F1 (branch `playout/2.5.1-f1`), each with a test that fails on the build before it:
+
+1. `fix(ffmpeg)`: a taken clip showed its first frame one tick too long (`first_frame.py`).
+2. `feat(core)`: a file without a picture is reported and skipped (`failed.py`).
+3. `feat(core)`: a producer that fails on purpose, to test the error failover (`fault.py`). Its first run
+   found an empty field when a producer failed on the second field of a frame; fixed in the same commit.
+4. `feat(core)`: only the next queued items hold an open decoder (`depth.py`).
 
 CasparCG is GPL-3. If the fork is given to anyone outside the organisation, its source must be
 offered too. PlayOut talks to it over the network and is not affected.
@@ -756,12 +846,20 @@ rollback of the engine alone breaks the graphics.
 
 The laptop has no DeckLink card. Nothing here is verified yet. Run it off air, with the old folder kept.
 
-1. **Start.** The new folder with the PC's own `casparcg.config`. The log shows `2.5.1 6dee72e0`, the DeckLink card, and no `[error]`.
+Copy `h264_tta_undecodable.mkv` and `pmtchange.ts` (`D:\AetherSuite\test-media\fate` on the laptop) to the PC's media folder first.
+
+1. **Start.** The new folder with the PC's own `casparcg.config`. The log shows the version in the package's name (`2.5.1 <commit>`), the DeckLink card, and no `[error]`. It must **not** show `Fault injection is on`.
 2. **DeckLink output.** 1080i50: picture, field order (a crawl and a fast pan), colours (bars on a scope), embedded audio on the right channels, lip sync. One hour with no `late`/`dropped` frames in the log.
 3. **External keyer.** With `<keyer>external</keyer>`: fill and key on both outputs, the logo and the rating with soft edges, no black box, and nothing left on the key after `CLEAR`.
 4. **DeckLink input.** `PLAY 1-20 DECKLINK 1`: picture, sound, delay. Then a live row between two clips, two live rows in a row, and a live row without a signal (§8.2, §10).
+   Without a signal, note: does the row before it stay on the output, what does `QUEUE 1-20 INFO` say (`starting`), and does `STALL` bring the next item or the fallback?
 5. **`APPLY` without VANC.** Send `APPLY 1-<consumer index> OP47 00` to the running DeckLink consumer. Expected: `400 ERROR` (this base has no such command) and the output continues.
 6. **Rating and warnings.** One row with 16, explanation and two warnings, with the station's own logo: the same picture and timing as with the old folder.
 7. **Queue and fallback on air format.** Three rows back to back, an edit during playback, an empty queue: the fallback starts without black.
 8. **CPU and GPU load** against the old folder, same playlist.
-9. **Way back.** Point Aether to the old folder and start. Measure the time (goal: under 10 minutes).
+9. **Takes and lengths on the card** (F1). Ten takes of real files, one after the other: no flash, no repeated first frame. Then `PLAY 1-10 <a> LENGTH 500 TAG a` and `QUEUE 1-10 <b> AUTO TAG b`: in `EVENTS 1-10` the two `onair` frames are exactly 250 apart (1080i50: 500 fields).
+10. **A file without a picture** (F1). Between two good rows, `h264_tta_undecodable.mkv`, then `pmtchange.ts`: `stalled … (failed)` while they wait, the cut goes from the first good row to the second without black, on the SDI output too.
+11. **A slow share** (F1). Rows from the network disk under load (a large copy running): no `stalled (failed)` for a good file.
+12. **A deep queue** (F1). 8 rows of the station's own files: memory of `casparcg.exe` against the old folder, `QUEUE 1-10 INFO` shows `open` true for the first three, every cut clean. Then rows of 2 to 3 seconds in a row: each is open before its turn.
+13. **Graphics at the cut** (F1). A row with a rating bug after a row without: count the frames between the cut and the bug on a recording of the output (§3.4 has the laptop's numbers).
+14. **Way back.** Point Aether to the old folder and start. Measure the time (goal: under 10 minutes).
