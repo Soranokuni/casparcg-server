@@ -134,6 +134,22 @@ def slow_disk(amcp, osc):
     server.shutdown()
 
 
+def opened_in_time(amcp):
+    """An item opens 30 s before its turn. LENGTH is in fields: 50 a second on both channels."""
+    for layer in ("1-10", "3-10"):
+        amcp.cmd(f"PLAY {layer} clipa LENGTH 500 TAG o0")  # 10 s
+        for n in range(1, 5):  # 8 s each: number 4 is 34 s away
+            amcp.cmd(f"QUEUE {layer} clipb LENGTH 400 AUTO TAG o{n}")
+    is_open = lambda layer: [w["open"] for w in json_reply(amcp, f"QUEUE {layer} INFO")["waiting"]]
+    time.sleep(1.5)
+    for layer in ("1-10", "3-10"):
+        check(f"{layer}: an item 32 s from its turn is closed", is_open(layer) == [True] * 3 + [False], str(is_open(layer)))
+    time.sleep(4.5)
+    for layer in ("1-10", "3-10"):
+        check(f"{layer}: 28 s from its turn it is open", is_open(layer) == [True] * 4, str(is_open(layer)))
+        amcp.cmd(f"CLEAR {layer}")
+
+
 def replaced_file(amcp, osc):
     """A file that is replaced while it waits closed plays with its new content."""
     path = os.path.join(MEDIA, "gone.mov")
@@ -206,8 +222,9 @@ def main():
     keyed_and_fault(amcp, osc)
     early_call(amcp)
     bad_call(amcp)
+    opened_in_time(amcp)
     replaced_file(amcp, osc)
-    slow_disk(amcp, osc)  # last: after it the engine keeps every item open for 10 minutes
+    slow_disk(amcp, osc)
 
     failed = [r for r in harness.RESULTS if not r[1]]
     print(f"\n{len(harness.RESULTS) - len(failed)}/{len(harness.RESULTS)} checks passed")

@@ -599,9 +599,9 @@ struct layer::impl
     }
 
     // The items next in line hold an open decoder, so they are ready at the cut. The ones behind them
-    // are opened when they move up, but never later than 10 seconds before their turn: many short clips
-    // are open together. When a file needs more than a second to open, the disk is slow: then all
-    // waiting items are opened, as without a limit, for the next 10 minutes.
+    // are opened when they move up, but at the latest 30 seconds before their turn, one after the other:
+    // many short clips. When an item needs more than a second to get ready, the disk is slow (or it is an input
+    // without a signal): then all waiting items are opened, as without a limit, for the next 10 minutes.
     void open_waiting()
     {
         foreground_->open(); // taken before it came near
@@ -619,7 +619,7 @@ struct layer::impl
             --slow_ticks_;
         }
 
-        const auto            lead    = 10 * format_desc_.fps;
+        const auto            lead    = 30 * format_desc_.fps;
         const bool            slow    = slow_ticks_ > 0;
         auto                  ahead   = remaining(foreground_) + remaining(background_);
         const frame_producer* opening = nullptr;
