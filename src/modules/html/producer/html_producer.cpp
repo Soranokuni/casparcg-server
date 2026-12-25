@@ -51,9 +51,11 @@
 
 #pragma warning(push)
 #pragma warning(disable : 4458)
+#include <include/base/cef_callback.h>
 #include <include/cef_app.h>
 #include <include/cef_client.h>
 #include <include/cef_render_handler.h>
+#include <include/wrapper/cef_closure_task.h>
 #pragma warning(pop)
 
 #include <optional>
@@ -537,12 +539,16 @@ class html_client
 
     void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int httpStatusCode) override
     {
-        // An iframe can be ready long before the functions of the page itself exist.
-        if (not_found_ || !frame->IsMain())
+        if (not_found_)
             return;
 
-        loaded_ = true;
-        execute_queued_javascript();
+        // An iframe can be ready long before the functions of the page itself exist. But a page that never finishes
+        // (a picture that hangs) must still get its commands.
+        if (frame->IsMain())
+            open_javascript_queue();
+        else if (!loaded_)
+            CefPostDelayedTask(
+                TID_UI, base::BindOnce(&html_client::open_javascript_queue, CefRefPtr<html_client>(this)), 5000);
     }
 
     bool OnProcessMessageReceived(CefRefPtr<CefBrowser>        browser,
@@ -612,6 +618,12 @@ class html_client
     {
         CASPAR_LOG(info) << "[html_producer] OnAudioStreamError: \"" << message.ToString() << "\"";
         audioResampler_ = nullptr;
+    }
+
+    void open_javascript_queue()
+    {
+        loaded_ = true;
+        execute_queued_javascript();
     }
 
     void execute_queued_javascript()

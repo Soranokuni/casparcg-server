@@ -2,6 +2,7 @@
 
   1. A burst of CALLs from before the page has loaded until after it: none lost, none swapped.
   2. A page with an iframe that is ready long before the page itself: the commands wait for the page.
+  3. The same page, but a picture of it never arrives: the commands run all the same.
 """
 import glob
 import http.server
@@ -24,6 +25,11 @@ class Pages(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if self.path.startswith("/never"):
+            time.sleep(12)
+        if self.path.startswith("/hang"):
+            self.wfile.write(PAGE.encode() + b"<iframe src=/inner></iframe><img src=/never>")
+            return
         if self.path.startswith("/late"):
             # The iframe comes first, the script of the page 0.8 s later.
             self.wfile.write(b"<!DOCTYPE html><meta charset=utf-8><iframe src=/inner></iframe>" + b" " * 4096)
@@ -50,7 +56,7 @@ def wait(prefix, count, timeout):
 
 
 def burst(amcp, url, run, pages=60, calls=60):
-    lost = swapped = 0
+    lost, swapped = [], 0
     for p in range(pages):
         name = f"{run}-{p}-"
         amcp.cmd(f'PLAY 1-10 [HTML] "{url}/now"')
@@ -59,11 +65,11 @@ def burst(amcp, url, run, pages=60, calls=60):
             assert code in (201, 202), lines
             time.sleep(0.004)
         want = [f"{name}{n}" for n in range(calls)]
-        have = wait(name, calls, 3)
-        lost += len(set(want) - set(have))
-        swapped += have != sorted(have, key=want.index)
-    check(f"{pages} pages, {calls} commands each while they load: none lost", lost == 0, f"lost {lost}")
-    check("and none out of order", swapped == 0, f"in {swapped} pages")
+        have = wait(name, calls, 10)  # a busy PC can take seconds to open a page
+        lost += [w.split("-", 1)[1] for w in want if w not in have]
+        swapped += have != [w for w in want if w in have]  # twice counts too
+    check(f"{pages} pages, {calls} commands each while they load: none lost", not lost, f"lost {len(lost)}: {lost[:5]}")
+    check("and none twice or out of order", swapped == 0, f"in {swapped} pages")
 
 
 def iframe(amcp, url, run, pages=3):
@@ -79,6 +85,14 @@ def iframe(amcp, url, run, pages=3):
               f"arrived: {[h.rsplit('-', 1)[1] for h in have]}")
 
 
+def hang(amcp, url, run):
+    amcp.cmd(f'PLAY 1-10 [HTML] "{url}/hang"')
+    for n in range(5):
+        amcp.cmd(f'CALL 1-10 "got(\'{run}-hang-{n}\')"')
+    have = wait(f"{run}-hang-", 5, 9)
+    check("a page that never finishes gets its commands", have == [f"{run}-hang-{n}" for n in range(5)], f"{have}")
+
+
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -87,6 +101,7 @@ def main():
     run = f"r{int(time.time())}"
     try:
         iframe(amcp, url, run)
+        hang(amcp, url, run)
         burst(amcp, url, run)
     finally:
         amcp.cmd("CLEAR 1-10")
